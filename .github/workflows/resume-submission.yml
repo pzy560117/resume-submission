@@ -1,0 +1,102 @@
+name: 简历自动投递系统
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '运行模式'
+        required: true
+        default: 'continuous'
+        type: choice
+        options:
+        - single
+        - continuous
+      max_applications:
+        description: '最大投递数量'
+        required: true
+        default: '100'
+        type: string
+      max_hours:
+        description: '最大运行时间(小时)'
+        required: true
+        default: '12'
+        type: string
+      min_delay:
+        description: '最小延迟时间(秒)'
+        required: true
+        default: '60'
+        type: string
+      max_delay:
+        description: '最大延迟时间(秒)'
+        required: true
+        default: '180'
+        type: string
+
+jobs:
+  resume-submission:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: 检出代码
+      uses: actions/checkout@v4
+      
+    - name: 设置Python环境
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+        
+    - name: 安装系统依赖
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb
+        
+    - name: 安装Python依赖
+      run: |
+        pip install --upgrade pip
+        pip install -r requirements.txt
+        
+    - name: 安装Playwright浏览器
+      run: |
+        playwright install chromium
+        playwright install-deps chromium
+        
+    - name: 创建配置文件
+      run: |
+        mkdir -p config/cookies
+        echo '${{ secrets.ACCOUNTS_CONFIG }}' > config/accounts.json
+        
+    - name: 运行简历投递系统
+      env:
+        DISPLAY: :99
+      run: |
+        # 启动虚拟显示器
+        Xvfb :99 -screen 0 1920x1080x24 &
+        
+        # 根据输入参数运行系统
+        if [ "${{ github.event.inputs.mode }}" = "continuous" ]; then
+          python src/main.py --mode continuous \
+            --max-applications ${{ github.event.inputs.max_applications }} \
+            --max-hours ${{ github.event.inputs.max_hours }} \
+            --min-delay ${{ github.event.inputs.min_delay }} \
+            --max-delay ${{ github.event.inputs.max_delay }}
+        else
+          python src/main.py
+        fi
+        
+    - name: 上传日志文件
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: resume-submission-logs
+        path: |
+          logs/
+          config/cookies/
+        retention-days: 7
+        
+    - name: 发送通知
+      if: always()
+      run: |
+        echo "简历投递任务完成"
+        echo "运行模式: ${{ github.event.inputs.mode }}"
+        echo "最大投递数: ${{ github.event.inputs.max_applications }}"
+        echo "运行时长: ${{ github.event.inputs.max_hours }}小时"

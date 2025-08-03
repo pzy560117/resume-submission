@@ -1,0 +1,49 @@
+version: '3.8'
+
+services:
+  resume-submission:
+    build: .
+    container_name: resume-submission
+    restart: unless-stopped
+    
+    # 环境变量
+    environment:
+      - PYTHONPATH=/app
+      - DISPLAY=:99
+      - TZ=Asia/Shanghai
+    
+    # 挂载配置和日志目录
+    volumes:
+      - ./config:/app/config
+      - ./logs:/app/logs
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    
+    # 网络模式
+    network_mode: host
+    
+    # 设备权限（用于浏览器）
+    devices:
+      - /dev/dri:/dev/dri
+    
+    # 安全选项
+    security_opt:
+      - seccomp:unconfined
+    
+    # 共享内存大小
+    shm_size: 2gb
+    
+    # 默认命令（可以通过docker-compose run覆盖）
+    command: ["--mode", "continuous", "--max-applications", "100", "--max-hours", "12", "--min-delay", "60", "--max-delay", "180"]
+
+  # 可选：添加监控服务
+  monitor:
+    image: nginx:alpine
+    container_name: resume-monitor
+    ports:
+      - "8080:80"
+    volumes:
+      - ./logs:/usr/share/nginx/html/logs:ro
+      - ./monitor.html:/usr/share/nginx/html/index.html:ro
+    depends_on:
+      - resume-submission
+    restart: unless-stopped
