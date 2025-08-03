@@ -1,0 +1,70 @@
+{
+  "general": {
+    "max_concurrent_threads": 3,
+    "request_delay_min": 2,
+    "request_delay_max": 5,
+    "retry_attempts": 3,
+    "timeout_seconds": 600,
+    "headless": false,
+    "debug_mode": true
+  },
+  "platforms": {
+    "boss": {
+      "enabled": true,
+      "base_url": "https://www.zhipin.com",
+      "login_url": "https://www.zhipin.com/web/user/",
+      "search_keywords": ["测试"],
+      "location": "全国",
+      "salary_range": "6k-15k",
+      "max_applications_per_day": 50,
+      "selectors": {
+        "login_phone": "input[name='phone']",
+        "login_password": "input[name='password']",
+        "login_button": ".btn-login",
+        "wechat_login_button": ".wx-login-btn",
+        "wechat_qrcode": ".mini-qrcode",
+        "search_input": ".ipt-search",
+        "search_button": ".search-btn",
+        "job_list": "li[data-jobid]",
+        "apply_button": ".op-btn.op-btn-chat",
+        "chat_input": "#chat-input",
+        "send_button": ".btn-send"
+      }
+    },
+    "liepin": {
+      "enabled": true,
+      "base_url": "https://www.liepin.com",
+      "login_url": "https://www.liepin.com/",
+      "search_keywords": ["测试"],
+      "location": "全国",
+      "salary_range": "6-15k",
+      "max_applications_per_day": 50,
+      "selectors": {
+        "login_phone": "input[name='username']",
+        "login_password": "input[name='password']",
+        "login_button": ".btn-login",
+        "login_trigger": "#header-quick-menu-login",
+        "wechat_switch_button": ".teno-switch-login-type-btn-box",
+        "wechat_qrcode": ".qr-code-img",
+        "wechat_login_tab": ".login-type-tab-item",
+        "search_input": "input[placeholder*='搜索']",
+        "job_list": "a[data-nick='job-detail-job-info']",
+        "apply_button": "button:has-text('聊一聊')",
+        "chat_input": "textarea[placeholder*='请输入文字']",
+        "send_button": "button:has-text('发 送')"
+      }
+    }
+  },
+  "logging": {
+    "level": "DEBUG",
+    "format": "%(asctime)s - %(name)s - %(levelname)s - %(funcName)s:%(lineno)d - %(message)s",
+    "file_path": "logs/resume_submit.log",
+    "max_file_size": "10MB",
+    "backup_count": 5
+  },
+  "resume": {
+    "file_path": "简历.pdf",
+    "cover_letter_template": "熟练掌握自动化测试框架(Requests+Pytest+Allure)、接口测试(JMeter)、性能测试、Python编程，还具备AI智能体搭建的独特能力，曾开发企业级测试用例生成平台我有丰富的实战经验：在苏州矽行半导体实习期间负责40nm/28nm纳米图形晶圆缺陷检测设备测试，独立执行420+测试用例，发现23个有效缺陷，获评优秀实习生；在茶地项目担任测试工程师，编写900+功能测试用例，搭建200+接口自动化测试脚本，提升测试效率30%。我对测试工作充满热情，善于发现产品问题，具备良好的测试思维和质量意识，希望能为贵公司的产品质量保驾护航，期待与您深入交流！"
+  
+  }
+}

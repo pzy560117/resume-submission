@@ -1,0 +1,17 @@
+{
+  "boss": {
+    "phone": "您的手机号",
+    "password": "您的密码",
+    "login_method": "phone"
+  },
+  "job51": {
+    "username": "您的用户名或邮箱",
+    "password": "您的密码",
+    "login_method": "username"
+  },
+  "liepin": {
+    "phone": "您的手机号",
+    "password": "您的密码",
+    "login_method": "phone"
+  }
+}
