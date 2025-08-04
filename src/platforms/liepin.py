@@ -36,7 +36,8 @@ class LiepinSubmitter:
 
         # 🔧 新增：职位索引管理系统
         self.current_job_index = 0  # 当前投递的职位索引
-        self.current_page_number = 1  # 当前页码
+        self.start_page = config.get("start_page", 1)  # 起始页码（支持用户自定义）
+        self.current_page_number = self.start_page  # 当前页码（从起始页码开始）
         self.applied_job_ids = set()  # 已投递的职位ID集合
         self.applied_jobs_file = "data/applied_liepin_jobs.txt"  # 持久化文件
         self._load_applied_jobs()  # 加载已投递的职位记录
@@ -362,7 +363,9 @@ class LiepinSubmitter:
             current_url = self.page.url
             if not current_url or 'zhaopin' not in current_url or self.current_job_index == 0:
                 encoded_keyword = quote(keyword)
-                search_url = f"{self.config['base_url']}/zhaopin/?city=410&dq=410&pubTime=&currentPage=0&pageSize=40&key={encoded_keyword}&suggestTag=&workYearCode=1&compId=&compName=&compTag=&industry=H01$H01&salaryCode=&jobKind=&compScale=&compKind=&compStage=&eduLevel=040&otherCity=&ckId=w5zku9qzdemoxpcjiy7euqtg4hxg2wsb&scene=condition&skId=lrnkj6u44tsdqt0o7wbi391atywomrfa&fkId=w5zku9qzdemoxpcjiy7euqtg4hxg2wsb&sfrom=search_job_pc&suggestId="
+                # 🔧 修复：使用起始页码构建搜索URL（注意：currentPage从0开始，所以要减1）
+                start_page_index = max(0, self.start_page - 1)
+                search_url = f"{self.config['base_url']}/zhaopin/?city=410&dq=410&pubTime=&currentPage={start_page_index}&pageSize=40&key={encoded_keyword}&suggestTag=&workYearCode=1&compId=&compName=&compTag=&industry=H01$H01&salaryCode=&jobKind=&compScale=&compKind=&compStage=&eduLevel=040&otherCity=&ckId=w5zku9qzdemoxpcjiy7euqtg4hxg2wsb&scene=condition&skId=lrnkj6u44tsdqt0o7wbi391atywomrfa&fkId=w5zku9qzdemoxpcjiy7euqtg4hxg2wsb&sfrom=search_job_pc&suggestId="
 
                 await self.page.goto(search_url, wait_until="load", timeout=60000)
                 await asyncio.sleep(random.uniform(3, 5))
@@ -370,11 +373,11 @@ class LiepinSubmitter:
                 # 等待职位列表加载
                 await self.page.wait_for_selector('.job-card-pc-container', timeout=10000)
 
-                # 重置索引
+                # 重置索引，但保持起始页码
                 self.current_job_index = 0
-                self.current_page_number = 1
+                self.current_page_number = self.start_page
 
-                self.logger.info(f"猎聘搜索页面加载完成，关键词: {keyword}")
+                self.logger.info(f"猎聘搜索页面加载完成，关键词: {keyword}，起始页码: {self.start_page}")
 
             # 尝试获取下一个职位
             job = await self.get_next_job_from_current_page()
@@ -392,8 +395,22 @@ class LiepinSubmitter:
             else:
                 # 当前页面没有更多职位，尝试翻页
                 if await self.go_to_next_page():
-                    self.logger.info(f"已翻到第 {self.current_page_number} 页，继续搜索")
-                    return []  # 返回空列表，让调用方重新调用
+                    self.logger.info(f"已翻到第 {self.current_page_number} 页，立即获取新页面职位")
+                    # 🔧 修复：翻页后立即尝试获取新页面的第一个职位
+                    new_job = await self.get_next_job_from_current_page()
+                    if new_job:
+                        # 使用职位筛选器过滤
+                        filtered_jobs = self.job_filter.get_filtered_jobs([new_job])
+                        if filtered_jobs:
+                            self.logger.info(f"猎聘翻页后找到符合条件的职位: {new_job['title']}")
+                            return filtered_jobs
+                        else:
+                            self.logger.debug(f"翻页后职位 {new_job['title']} 不符合筛选条件，跳过")
+                            self.current_job_index += 1
+                            return []
+                    else:
+                        self.logger.warning(f"翻页到第 {self.current_page_number} 页后未找到职位")
+                        return []
                 else:
                     self.logger.info("所有页面都已搜索完成")
                     return []

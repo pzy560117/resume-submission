@@ -85,7 +85,7 @@ class ResumeAutoSubmitter:
         
         return cls(config, accounts)
     
-    async def init_platforms(self) -> bool:
+    async def init_platforms(self, liepin_start_page: int = 1) -> bool:
         """
         初始化平台投递器
         
@@ -105,9 +105,14 @@ class ResumeAutoSubmitter:
                     self.logger.warning(f"平台 {platform_name} 缺少账户信息，跳过")
                     continue
                 
-                # 创建平台投递器（添加resume配置）
+                # 创建平台投递器（添加resume配置和起始页码）
                 enhanced_config = platform_config.copy()
                 enhanced_config["resume"] = self.config.get("resume", {})
+
+                # 为猎聘平台添加起始页码配置
+                if platform_name == "liepin":
+                    enhanced_config["start_page"] = liepin_start_page
+
                 submitter = self._create_platform_submitter(platform_name, enhanced_config, account)
                 if submitter:
                     self.multi_submitter.add_submitter(platform_name, submitter)
@@ -476,6 +481,8 @@ async def main():
                        help="投递间隔最小延迟时间（秒）")
     parser.add_argument("--max-delay", type=int, default=120,
                        help="投递间隔最大延迟时间（秒）")
+    parser.add_argument("--liepin-start-page", type=int, default=1,
+                       help="猎聘平台起始页码（默认从第1页开始）")
 
     args = parser.parse_args()
 
@@ -488,10 +495,11 @@ async def main():
             print(f"最大投递数量: {args.max_applications}")
             print(f"最大运行时间: {args.max_hours} 小时")
             print(f"投递间隔: {args.min_delay}-{args.max_delay} 秒")
+            print(f"猎聘平台起始页码: {args.liepin_start_page}")
             print("按 Ctrl+C 可随时停止\n")
 
             # 初始化平台
-            if not await submitter.init_platforms():
+            if not await submitter.init_platforms(liepin_start_page=args.liepin_start_page):
                 print("平台初始化失败")
                 return 1
 
