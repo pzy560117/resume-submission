@@ -39,6 +39,7 @@
 - **智能职位筛选**：关键词、薪资、地区等多维度筛选
 - **自定义求职信**：285字符专业模板，突出核心技能
 - **灵活投递策略**：支持持续模式和单次投递
+- **起始页码选择**：支持从任意页码开始投递，避免重复投递
 - **详细统计报告**：投递成功率和性能监控
 
 ## 📋 系统要求
@@ -154,6 +155,12 @@ python src/main.py --mode continuous
 
 # 自定义参数的持续投递
 python src/main.py --mode continuous --max-applications 100 --max-hours 12 --min-delay 60 --max-delay 180
+
+# 从指定页码开始投递（避免重复投递已投递过的职位）
+python src/main.py --mode continuous --liepin-start-page 3
+
+# 组合使用：从第5页开始，投递20个职位
+python src/main.py --mode continuous --liepin-start-page 5 --max-applications 20
 ```
 
 **持续循环投递模式参数说明：**
@@ -161,6 +168,7 @@ python src/main.py --mode continuous --max-applications 100 --max-hours 12 --min
 - `--max-hours`: 最大运行时间，单位小时（默认8）
 - `--min-delay`: 投递间隔最小延迟时间，单位秒（默认30）
 - `--max-delay`: 投递间隔最大延迟时间，单位秒（默认120）
+- `--liepin-start-page`: 猎聘平台起始页码（默认从第1页开始）
 
 **持续循环投递流程：**
 1. 登录后直接访问搜索结果页面
