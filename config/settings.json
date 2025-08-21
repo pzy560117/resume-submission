@@ -13,10 +13,10 @@
       "enabled": true,
       "base_url": "https://www.zhipin.com",
       "login_url": "https://www.zhipin.com/web/user/",
-      "search_keywords": ["测试"],
+      "search_keywords": ["系统测试", "软件测试", "功能测试"],
       "location": "全国",
       "salary_range": "6k-15k",
-      "max_applications_per_day": 50,
+      "max_applications_per_day": 500,
       "selectors": {
         "login_phone": "input[name='phone']",
         "login_password": "input[name='password']",
@@ -32,13 +32,13 @@
       }
     },
     "liepin": {
-      "enabled": true,
+      "enabled": false,
       "base_url": "https://www.liepin.com",
       "login_url": "https://www.liepin.com/",
-      "search_keywords": ["测试"],
+      "search_keywords": ["测试工程师"],
       "location": "全国",
       "salary_range": "6-15k",
-      "max_applications_per_day": 50,
+      "max_applications_per_day": 500,
       "selectors": {
         "login_phone": "input[name='username']",
         "login_password": "input[name='password']",
@@ -53,6 +53,28 @@
         "chat_input": "textarea[placeholder*='请输入文字']",
         "send_button": "button:has-text('发 送')"
       }
+    },
+    "zhilian": {
+      "enabled": false,
+      "base_url": "https://sou.zhaopin.com",
+      "login_url": "https://passport.zhaopin.com/login",
+      "search_keywords": ["生产计划管理", "生产计划", "计划管理", "生产管理"],
+      "location": "全国",
+      "salary_range": "6-15k",
+      "max_applications_per_day": 500,
+      "selectors": {
+        "login_phone": "input[name='username']",
+        "login_password": "input[name='password']",
+        "login_button": ".login-btn",
+        "search_input": "input[name='kw']",
+        "search_button": ".search-btn",
+        "job_list": ".joblist-box__item",
+        "apply_button": ".apply-btn",
+        "job_title": ".joblist-box__jobname a",
+        "company_name": ".joblist-box__companyname a",
+        "job_salary": ".joblist-box__salary",
+        "job_location": ".joblist-box__location"
+      }
     }
   },
   "logging": {
@@ -64,7 +86,7 @@
   },
   "resume": {
     "file_path": "简历.pdf",
-    "cover_letter_template": "熟练掌握自动化测试框架(Requests+Pytest+Allure)、接口测试(JMeter)、性能测试、Python编程，还具备AI智能体搭建的独特能力，曾开发企业级测试用例生成平台我有丰富的实战经验：在苏州矽行半导体实习期间负责40nm/28nm纳米图形晶圆缺陷检测设备测试，独立执行420+测试用例，发现23个有效缺陷，获评优秀实习生；在茶地项目担任测试工程师，编写900+功能测试用例，搭建200+接口自动化测试脚本，提升测试效率30%。我对测试工作充满热情，善于发现产品问题，具备良好的测试思维和质量意识，希望能为贵公司的产品质量保驾护航，期待与您深入交流！"
+    "cover_letter_template": "具备扎实的软件测试理论基础和丰富的实践经验。熟练掌握自动化测试框架(Requests+Pytest+Allure+logging)、接口测试(JMeter、Apifox)、抓包分析(Charles)和Python测试开发技能。在苏州矽行半导体实习期间，我负责纳米级晶圆缺陷检测设备的质量验证工作，独立执行420+功能测试用例，覆盖光学校准、缺陷识别、图像处理等8个核心模块，发现并跟踪修复23个有效缺陷，其中包括2个可能导致设备误判的关键问题。在个人学习项目中，基于yami-shop电商系统完成200+功能测试用例设计与执行，并初步搭建了Python+Requests接口自动化测试框架。我累计执行1300+测试用例，缺陷发现率达95%，接口测试覆盖率提升至85%。熟悉完整的测试流程，能够独立编写测试计划、测试方案和测试报告，具备良好的Bug生命周期管理能力。我对测试工作充满热情，善于发现产品问题，具备敏锐的测试思维和强烈的质量意识，希望能为贵公司的产品质量保驾护航，期待与您深入交流！"
   
   }
 }

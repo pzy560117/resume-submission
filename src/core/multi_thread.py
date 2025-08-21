@@ -94,20 +94,99 @@ class MultiThreadSubmitter:
                 result["errors"].append("登录失败")
                 return result
             
-            # 搜索职位
+            # 动态职位队列管理和投递
             self.logger.info(f"开始搜索 {platform} 平台职位: 关键词={keyword}, 地点={location}")
-            jobs = await submitter.search_jobs(keyword, location)
-            result["jobs_found"] = len(jobs)
-            self.logger.info(f"{platform} 平台搜索结果: 找到 {len(jobs)} 个职位")
-
+            
+            total_jobs_found = 0
+            total_applied = 0
+            apply_results = []
+            
+            # 初始搜索 - 搜索后立即滚动加载更多职位
+            jobs = await submitter.search_jobs(keyword, location, load_more=True)
+            total_jobs_found += len(jobs)
+            self.logger.info(f"{platform} 平台搜索+滚动结果: 找到 {len(jobs)} 个职位")
+            
             if not jobs:
                 error_msg = f"{platform} 平台未找到匹配的职位"
                 result["errors"].append(error_msg)
                 self.logger.warning(error_msg)
                 return result
             
-            # 批量投递
-            apply_results = await submitter.batch_apply(jobs)
+            # 动态投递和滚动加载
+            job_queue = jobs.copy()
+            max_scroll_attempts = 5  # 最大滚动次数
+            scroll_count = 0
+            
+            # 如果初始职位为空，先尝试滚动加载
+            if not job_queue and scroll_count < max_scroll_attempts:
+                self.logger.info(f"{platform} 平台初始职位为空，尝试滚动加载更多职位")
+                if hasattr(submitter, '_scroll_and_load_more'):
+                    new_jobs = await submitter._scroll_and_load_more()
+                    if new_jobs:
+                        job_queue.extend(new_jobs)
+                        total_jobs_found += len(new_jobs)
+                        self.logger.info(f"{platform} 平台滚动加载到 {len(new_jobs)} 个新职位")
+                    else:
+                        self.logger.info(f"{platform} 平台滚动加载未找到新职位")
+                scroll_count += 1
+            
+            while (job_queue or scroll_count < max_scroll_attempts):
+                # 投递当前队列中的职位
+                if job_queue:
+                    current_batch = job_queue[:10]  # 每次处理10个职位
+                    job_queue = job_queue[10:]
+                    
+                    batch_results = await submitter.batch_apply(current_batch)
+                    apply_results.extend(batch_results)
+                    total_applied += len([r for r in batch_results if r.get("success", False)])
+                    
+                    self.logger.info(f"{platform} 平台已投递 {total_applied} 个职位")
+                
+                # 如果队列职位不足且未达到滚动上限，尝试滚动加载更多职位
+                if len(job_queue) < 5 and scroll_count < max_scroll_attempts:
+                    self.logger.info(f"{platform} 平台职位队列不足，尝试滚动加载更多职位 (第{scroll_count + 1}次)")
+                    
+                    # 调用滚动加载方法
+                    if hasattr(submitter, '_scroll_and_load_more'):
+                        new_jobs = await submitter._scroll_and_load_more()
+                        if new_jobs:
+                            job_queue.extend(new_jobs)
+                            total_jobs_found += len(new_jobs)
+                            self.logger.info(f"{platform} 平台滚动加载到 {len(new_jobs)} 个新职位")
+                        else:
+                            self.logger.info(f"{platform} 平台滚动加载未找到新职位")
+                            # 如果滚动加载失败，尝试重新搜索
+                            if scroll_count == 1:  # 只在第一次滚动失败时尝试重新搜索
+                                self.logger.info(f"{platform} 平台尝试重新搜索职位")
+                                try:
+                                    refresh_jobs = await submitter.search_jobs(keyword, location, load_more=False)
+                                    if refresh_jobs:
+                                        # 过滤掉已经投递过的职位
+                                        applied_job_ids = {job.get('job_id', '') for job in jobs if job.get('job_id')}
+                                        new_refresh_jobs = [job for job in refresh_jobs if job.get('job_id', '') not in applied_job_ids]
+                                        
+                                        if new_refresh_jobs:
+                                            job_queue.extend(new_refresh_jobs)
+                                            total_jobs_found += len(new_refresh_jobs)
+                                            self.logger.info(f"{platform} 平台重新搜索到 {len(new_refresh_jobs)} 个新职位")
+                                        else:
+                                            self.logger.info(f"{platform} 平台重新搜索未找到新职位")
+                                    else:
+                                        self.logger.info(f"{platform} 平台重新搜索失败")
+                                except Exception as e:
+                                    self.logger.error(f"{platform} 平台重新搜索出错: {e}")
+                            
+                            # 如果队列仍为空，退出循环
+                            if not job_queue:
+                                break
+                    
+                    scroll_count += 1
+                
+                # 如果队列为空且已达到最大滚动次数，退出循环
+                if not job_queue and scroll_count >= max_scroll_attempts:
+                    break
+            
+            result["jobs_found"] = total_jobs_found
             
             # 统计结果
             successful_applications = sum(1 for r in apply_results if r.get("success", False))

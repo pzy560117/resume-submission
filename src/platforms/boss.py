@@ -7,6 +7,7 @@ import logging
 import time
 from datetime import datetime
 from typing import List, Dict, Optional, Any
+from urllib.parse import urlencode, urlparse, parse_qs
 from playwright.async_api import async_playwright, Browser, Page, TimeoutError
 from ..core.login_manager import LoginManager
 from ..core.delay_manager import DelayManager
@@ -30,10 +31,16 @@ class BossSubmitter:
         self.browser: Optional[Browser] = None
         self.page: Optional[Page] = None
         self.applied_today = 0
+        self.last_job_count = 0  # 记录上次获取的职位数量
+        self.scroll_attempts = 0  # 滚动尝试次数
+        self.max_scroll_attempts = 5  # 最大滚动尝试次数
         self.logger = logging.getLogger(__name__)
         self.login_manager = LoginManager()
         self.delay_manager = DelayManager(config.get("delay_config", {}))
-        self.job_filter = JobFilter(config.get("filter_config", {}))
+        # 将搜索关键词传递给筛选器
+        filter_config = config.get("filter_config", {})
+        filter_config["search_keywords"] = config.get("search_keywords", ["测试工程师"])
+        self.job_filter = JobFilter(filter_config)
         self.performance_monitor = PerformanceMonitor()
         
         # 验证必要配置
@@ -50,6 +57,234 @@ class BossSubmitter:
         for selector in required_selectors:
             if selector not in self.config["selectors"]:
                 raise ValueError(f"缺少必要选择器: {selector}")
+    
+    def _build_search_url(self, keyword: str, location: str) -> str:
+        """构建搜索URL
+        
+        Args:
+            keyword: 搜索关键词
+            location: 工作地点
+            
+        Returns:
+            str: 完整的搜索URL
+        """
+        # 基础搜索参数
+        base_params = {
+            'city': '100010000',  # 全国
+            'position': '100301,100309,100302,100303',  # 职位类型：测试工程师相关
+            'jobType': '1901',  # 工作类型
+            'experience': '102,103',   # 应届生经验
+            'query': keyword
+        }
+        
+        # 构建完整URL
+        search_url = f"{self.config['base_url']}/web/geek/jobs?{urlencode(base_params)}"
+        self.logger.debug(f"构建搜索URL: {search_url}")
+        return search_url
+    
+    async def _scroll_to_load_more(self) -> bool:
+        """滚动页面加载更多职位
+        
+        Returns:
+            bool: 是否成功加载更多职位
+        """
+        try:
+            # 获取当前职位数量 - 使用与搜索页面一致的选择器
+            current_jobs = await self.page.evaluate("""
+                () => {
+                    // 使用与search_jobs方法一致的选择器
+                    const jobCards = document.querySelectorAll('.job-card-wrap, .job-card-box, .job-list-item, .job-item-wrap, li[ka*="search_list"], .job-list-box .job-primary');
+                    return jobCards.length;
+                }
+            """)
+            
+            self.logger.info(f"滚动前职位数量: {current_jobs}")
+            
+            # 先滚动到当前页面底部
+            await self.page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            
+            # 等待加载动画或新内容
+            await asyncio.sleep(3)
+            
+            # 尝试点击"加载更多"按钮（如果存在）
+            try:
+                load_more_btn = await self.page.query_selector('.load-more, .more-job, [class*="load"][class*="more"]')
+                if load_more_btn:
+                    await load_more_btn.click()
+                    self.logger.info("点击了加载更多按钮")
+                    await asyncio.sleep(2)
+            except Exception:
+                pass
+            
+            # 再次滚动确保触发懒加载
+            await self.page.evaluate("""
+                () => {
+                    window.scrollTo(0, document.body.scrollHeight);
+                    // 模拟用户滚动行为
+                    window.dispatchEvent(new Event('scroll'));
+                }
+            """)
+            
+            # 等待更长时间让内容加载
+            await asyncio.sleep(4)
+            
+            # 检查是否有新职位加载 - 使用与搜索页面一致的选择器
+            new_jobs = await self.page.evaluate("""
+                () => {
+                    // 使用与search_jobs方法一致的选择器
+                    const jobCards = document.querySelectorAll('.job-card-wrap, .job-card-box, .job-list-item, .job-item-wrap, li[ka*="search_list"], .job-list-box .job-primary');
+                    return jobCards.length;
+                }
+            """)
+            
+            self.logger.info(f"滚动后职位数量: {new_jobs}")
+            
+            if new_jobs > current_jobs:
+                self.logger.info(f"滚动加载成功，职位数量从 {current_jobs} 增加到 {new_jobs}")
+                self.scroll_attempts = 0  # 重置滚动尝试次数
+                return True
+            else:
+                self.scroll_attempts += 1
+                self.logger.warning(f"滚动未加载新职位，尝试次数: {self.scroll_attempts}/{self.max_scroll_attempts}")
+                return False
+                
+        except Exception as e:
+            self.logger.error(f"滚动加载失败: {e}")
+            return False
+    
+    def _reset_scroll_state(self):
+        """重置滚动状态"""
+        self.last_job_count = 0
+        self.scroll_attempts = 0
+        self.logger.info("重置滚动状态")
+    
+    async def extract_current_page_jobs(self) -> List[Dict[str, Any]]:
+        """直接提取当前页面的职位，不刷新页面"""
+        try:
+            jobs = []
+            
+            # 1. 处理推荐职位（有立即沟通按钮）
+            recommend_buttons = await self.page.query_selector_all(".recommend-result-job .op-btn.op-btn-chat")
+            self.logger.info(f"找到推荐职位按钮: {len(recommend_buttons)}个")
+            
+            for i, button in enumerate(recommend_buttons):
+                try:
+                    job_info_raw = await button.evaluate("""
+                        (element) => {
+                            let container = element;
+                            let level = 0;
+                            
+                            while (container && container.parentElement && level < 10) {
+                                container = container.parentElement;
+                                level++;
+                                
+                                const titleEl = container.querySelector('.job-name') || container.querySelector('[class*="job-name"]') || container.querySelector('span[class*="name"]');
+                                const companyEl = container.querySelector('.company-name') || container.querySelector('[class*="company"]');
+                                const salaryEl = container.querySelector('.job-salary') || container.querySelector('[class*="salary"]');
+                                
+                                if (titleEl && companyEl) {
+                                    return {
+                                        title: titleEl.textContent?.trim() || '',
+                                        company: companyEl.textContent?.trim() || '',
+                                        salary: salaryEl?.textContent?.trim() || '面议',
+                                        location: '推荐职位',
+                                        url: container.querySelector('a')?.href || window.location.href
+                                    };
+                                }
+                            }
+                            return null;
+                        }
+                    """)
+                    
+                    if job_info_raw and job_info_raw['title'] and job_info_raw['company']:
+                        jobs.append(job_info_raw)
+                        self.logger.info(f"找到推荐职位: {job_info_raw['title']} - {job_info_raw['company']}")
+                except Exception as e:
+                    self.logger.warning(f"提取推荐职位 {i+1} 失败: {e}")
+            
+            # 2. 处理职位卡片
+            job_selectors = [
+                '.job-card-wrap',
+                '.job-card-box', 
+                '.job-list-item',
+                '.job-item-wrap',
+                'li[ka*="search_list"]',
+                '.job-list-box .job-primary'
+            ]
+            
+            job_cards = []
+            for selector in job_selectors:
+                cards = await self.page.query_selector_all(selector)
+                if cards:
+                    job_cards = cards
+                    self.logger.info(f"使用选择器 {selector} 找到职位卡片: {len(cards)}个")
+                    break
+            
+            self.logger.info(f"最终找到职位卡片: {len(job_cards)}个")
+            
+            for i, card in enumerate(job_cards):
+                try:
+                    job_info = await card.evaluate("""
+                        (element) => {
+                            const titleEl = element.querySelector('.job-name a, .job-title a, [class*="job-name"] a, [class*="title"] a, a[ka*="job_name"]');
+                            const companyEl = element.querySelector('.company-name a, .company-text a, [class*="company"] a, a[ka*="company_name"]');
+                            const salaryEl = element.querySelector('.job-salary, .salary, [class*="salary"]');
+                            
+                            const title = titleEl?.textContent?.trim() || '';
+                            const company = companyEl?.textContent?.trim() || '';
+                            const salary = salaryEl?.textContent?.trim() || '面议';
+                            const url = titleEl?.href || '';
+                            
+                            return {
+                                title,
+                                company,
+                                salary,
+                                url
+                            };
+                        }
+                    """)
+                    
+                    if job_info and job_info['title'] and job_info['company']:
+                        # 提取地点信息
+                        location_selectors = [
+                            '.job-area, .area, [class*="area"]',
+                            '.job-location, .location, [class*="location"]', 
+                            '.job-address, .address, [class*="address"]',
+                            '.info-desc span, .job-info span'
+                        ]
+                        
+                        location = '未知'
+                        for loc_selector in location_selectors:
+                            try:
+                                location_elements = await card.query_selector_all(loc_selector)
+                                for loc_el in location_elements:
+                                    loc_text = await loc_el.text_content()
+                                    if loc_text and any(keyword in loc_text for keyword in ['市', '区', '县', '省', '州']):
+                                        location = loc_text.strip()
+                                        break
+                                if location != '未知':
+                                    break
+                            except Exception:
+                                continue
+                        
+                        job_info['location'] = location
+                        
+                        # 确保URL完整性
+                        if job_info['url'] and not job_info['url'].startswith('http'):
+                            job_info['url'] = f"https://www.zhipin.com{job_info['url']}"
+                        
+                        jobs.append(job_info)
+                        self.logger.info(f"找到职位卡片: {job_info['title']} - {job_info['company']} - {job_info['location']}")
+                        
+                except Exception as e:
+                    self.logger.warning(f"提取职位卡片 {i+1} 失败: {e}")
+            
+            self.logger.info(f"当前页面提取到 {len(jobs)} 个职位")
+            return jobs
+            
+        except Exception as e:
+            self.logger.error(f"提取当前页面职位失败: {e}")
+            return []
     
     async def init_browser(self, headless: bool = True):
         """
@@ -128,7 +363,7 @@ class BossSubmitter:
 
     async def check_login_status(self) -> bool:
         """
-        检查登录状态
+        检查登录状态 - 使用统一的LoginManager方法
 
         Returns:
             bool: 是否已登录
@@ -137,25 +372,12 @@ class BossSubmitter:
             return False
 
         try:
-            # 访问主页检查登录状态
-            await self.page.goto(self.config["base_url"], wait_until="load", timeout=30000)
-            await asyncio.sleep(2)
-
-            # 检查是否存在登录相关的元素
-            current_url = self.page.url
-            page_text = await self.page.evaluate("document.body.textContent")
-
-            # 如果URL包含passport或者页面包含登录相关文字，说明未登录
-            if "passport" in current_url or "登录" in page_text:
-                return False
-
-            # 检查是否有用户相关的元素（简单检查）
-            user_elements = await self.page.query_selector_all(".user-info, .avatar, .user-name, .geek-name")
-            if user_elements:
-                return True
-
-            return False
-
+            # 使用统一的LoginManager检查登录状态
+            return await self.login_manager.check_login_status(
+                self.page, 
+                "boss", 
+                self.config["base_url"]
+            )
         except Exception as e:
             self.logger.warning(f"检查登录状态失败: {e}")
             return False
@@ -177,13 +399,14 @@ class BossSubmitter:
         except Exception as e:
             self.logger.error(f"手动登录引导失败: {e}")
 
-    async def search_jobs(self, keyword: str, location: str) -> List[Dict[str, str]]:
+    async def search_jobs(self, keyword: str, location: str, load_more: bool = False) -> List[Dict[str, str]]:
         """
-        搜索职位
+        搜索职位，支持滚动加载更多
 
         Args:
             keyword: 搜索关键词
             location: 工作地点
+            load_more: 是否滚动加载更多职位
 
         Returns:
             List[Dict]: 职位列表
@@ -194,9 +417,11 @@ class BossSubmitter:
         jobs = []
 
         try:
-            # 直接访问搜索结果页面（登录后的特定URL）
-            # 使用包含职位类型筛选的URL，这样职位列表右侧会有沟通按钮
-            search_url = f"{self.config['base_url']}/web/geek/jobs?city=100010000&position=100301,100309,100302,100303,100305&experience=102,103,104&degree=203&query={keyword}"
+            # 先进行正常搜索，无论是否需要加载更多
+            # 重置滚动状态并导航到搜索页面
+            self._reset_scroll_state()
+            search_url = self._build_search_url(keyword, location)
+            self.logger.info(f"搜索职位 - 关键词: {keyword}")
 
             # 使用更宽松的等待策略和更长的超时时间
             try:
@@ -212,6 +437,40 @@ class BossSubmitter:
                 await self.page.wait_for_selector(".op-btn.op-btn-chat", timeout=10000)
             except TimeoutError:
                 self.logger.warning("职位列表加载超时，尝试获取当前页面职位")
+            
+            # 如果需要加载更多，则在搜索完成后进行滚动
+            if load_more:
+                self.logger.info("开始滚动加载更多职位...")
+                scroll_count = 0
+                max_scrolls = 10  # 最多滚动10次
+                consecutive_failures = 0
+                max_consecutive_failures = 3  # 连续失败3次就停止
+                
+                while scroll_count < max_scrolls and consecutive_failures < max_consecutive_failures:
+                    success = await self._scroll_to_load_more()
+                    scroll_count += 1
+                    
+                    if success:
+                        consecutive_failures = 0
+                        self.logger.info(f"第{scroll_count}次滚动成功，继续加载更多职位")
+                        # 等待一下再继续滚动
+                        await asyncio.sleep(random.uniform(2, 4))
+                    else:
+                        consecutive_failures += 1
+                        self.logger.warning(f"第{scroll_count}次滚动未加载新职位，连续失败{consecutive_failures}次")
+                        
+                        if consecutive_failures >= max_consecutive_failures:
+                            self.logger.info("连续滚动失败次数过多，可能已加载完所有职位")
+                            break
+                        
+                        # 短暂等待后重试
+                        await asyncio.sleep(random.uniform(1, 2))
+                
+                self.logger.info(f"滚动加载完成，共执行{scroll_count}次滚动")
+                
+                # 滚动完成后，等待页面稳定
+                self.logger.info("滚动加载完成，等待页面稳定...")
+                await asyncio.sleep(random.uniform(2, 3))
 
             # 混合模式：处理推荐职位和职位列表
             self.logger.info("开始混合模式职位提取...")
@@ -327,6 +586,8 @@ class BossSubmitter:
             # 2. 处理职位列表（职位卡片）
             # 尝试多种可能的职位卡片选择器
             job_card_selectors = [
+                ".job-list-container li.job-card-box",  # 新发现的正确选择器
+                "li.job-card-box",  # 职位卡片的实际class
                 ".job-card-wrap",
                 ".job-card-box",
                 ".job-list-box .job-card",
@@ -359,7 +620,7 @@ class BossSubmitter:
 
             self.logger.info(f"最终找到职位卡片: {len(job_cards)}个")
 
-            for i, card in enumerate(job_cards[:15]):  # 限制处理15个职位卡片
+            for i, card in enumerate(job_cards):  # 处理所有职位卡片
                 try:
                     # 从职位卡片中提取基本信息 - 增强版选择器
                     job_info_raw = await card.evaluate("""
@@ -493,8 +754,11 @@ class BossSubmitter:
 
             # 使用职位筛选器过滤职位
             filtered_jobs = self.job_filter.get_filtered_jobs(jobs)
-            self.logger.info(f"Boss直聘筛选后剩余 {len(filtered_jobs)} 个软件测试相关职位")
+            job_type = "生产计划管理" if any("生产计划" in kw or "计划管理" in kw for kw in self.config.get("search_keywords", [])) else "软件测试"
+            self.logger.info(f"Boss直聘筛选后剩余 {len(filtered_jobs)} 个{job_type}相关职位")
 
+            # 无论是否为滚动加载模式，都返回筛选后的职位
+            # 这样可以确保所有职位都经过筛选
             return filtered_jobs
             
         except Exception as e:
@@ -777,7 +1041,38 @@ class BossSubmitter:
 
                     await apply_button.click()
                     await asyncio.sleep(random.uniform(2, 4))
-                    return True
+                    
+                    # 检查页面是否跳转到聊天页面或出现聊天弹窗
+                    chat_indicators = [
+                        ".chat-input", ".message-input", "[placeholder*='打招呼']",
+                        ".dialog-container", ".modal-dialog", ".chat-dialog",
+                        ".popup-chat", ".chat-popup", ".modal-body"
+                    ]
+                    
+                    page_changed = False
+                    for indicator in chat_indicators:
+                        try:
+                            element = await self.page.query_selector(indicator)
+                            if element and await element.is_visible():
+                                self.logger.info(f"检测到聊天界面元素: {indicator}")
+                                page_changed = True
+                                break
+                        except Exception:
+                            continue
+                    
+                    if not page_changed:
+                        # 检查URL是否变化
+                        current_url = self.page.url
+                        if "chat" in current_url or "message" in current_url:
+                            self.logger.info(f"URL已跳转到聊天页面: {current_url}")
+                            page_changed = True
+                    
+                    if page_changed:
+                        self.logger.info(f"投递按钮点击成功，页面已跳转: {job_info['title']}")
+                        return True
+                    else:
+                        self.logger.warning(f"投递按钮点击后页面未跳转到聊天界面: {job_info['title']}")
+                        return False
 
             except TimeoutError:
                 self.logger.debug(f"选择器 {selector} 超时，尝试下一个")
@@ -812,7 +1107,38 @@ class BossSubmitter:
 
                         await apply_button.click()
                         await asyncio.sleep(random.uniform(2, 4))
-                        return True
+                        
+                        # 检查页面是否跳转到聊天页面或出现聊天弹窗
+                        chat_indicators = [
+                            ".chat-input", ".message-input", "[placeholder*='打招呼']",
+                            ".dialog-container", ".modal-dialog", ".chat-dialog",
+                            ".popup-chat", ".chat-popup", ".modal-body"
+                        ]
+                        
+                        page_changed = False
+                        for indicator in chat_indicators:
+                            try:
+                                element = await self.page.query_selector(indicator)
+                                if element and await element.is_visible():
+                                    self.logger.info(f"检测到聊天界面元素: {indicator}")
+                                    page_changed = True
+                                    break
+                            except Exception:
+                                continue
+                        
+                        if not page_changed:
+                            # 检查URL是否变化
+                            current_url = self.page.url
+                            if "chat" in current_url or "message" in current_url:
+                                self.logger.info(f"URL已跳转到聊天页面: {current_url}")
+                                page_changed = True
+                        
+                        if page_changed:
+                            self.logger.info(f"投递按钮点击成功，页面已跳转: {job_info['title']}")
+                            return True
+                        else:
+                            self.logger.warning(f"投递按钮点击后页面未跳转到聊天界面: {job_info['title']}")
+                            return False
 
                 except TimeoutError:
                     continue
@@ -840,7 +1166,10 @@ class BossSubmitter:
             # 等待聊天页面加载
             await asyncio.sleep(random.uniform(3, 5))
 
-            # 尝试多种可能的聊天输入框选择器
+            # 🔧 新增：检查并处理聊天弹窗
+            await self._handle_chat_modal()
+
+            # 尝试多种可能的聊天输入框选择器（包含弹窗式聊天）
             chat_input_selectors = [
                 "#chat-input",
                 ".chat-input",
@@ -849,7 +1178,18 @@ class BossSubmitter:
                 "div[contenteditable='true']",
                 ".input-area textarea",
                 ".message-input",
-                "[data-selector='chat-input']"
+                "[data-selector='chat-input']",
+                # 🔧 新增：弹窗式聊天输入框选择器
+                ".dialog-container textarea",
+                ".modal-body textarea",
+                ".chat-dialog textarea",
+                ".dialog textarea",
+                ".modal textarea",
+                ".popup-chat textarea",
+                ".chat-popup textarea",
+                ".dialog-container [contenteditable='true']",
+                ".modal-body [contenteditable='true']",
+                ".chat-dialog [contenteditable='true']"
             ]
 
             chat_input = None
@@ -927,7 +1267,7 @@ class BossSubmitter:
 
                 self.logger.info(f"成功填写打招呼语到职位: {job_info['title']} (内容长度: {len(cover_letter)}字符)")
 
-                # 尝试多种可能的发送按钮选择器
+                # 尝试多种可能的发送按钮选择器（包含弹窗式聊天）
                 send_button_selectors = [
                     ".btn-send",
                     ".send-btn",
@@ -936,7 +1276,15 @@ class BossSubmitter:
                     "[data-selector='send']",
                     "button:has-text('发送')",
                     "button:has-text('发 送')",
-                    ".message-send-btn"
+                    ".message-send-btn",
+                    # 🔧 新增：弹窗式聊天发送按钮
+                    ".dialog-container .btn-send",
+                    ".modal-body .btn-send",
+                    ".chat-dialog .btn-send",
+                    ".dialog .send-btn",
+                    ".modal .send-btn",
+                    ".popup-chat button[type='submit']",
+                    ".chat-popup button:has-text('发送')"
                 ]
 
                 send_button = None
@@ -949,15 +1297,29 @@ class BossSubmitter:
                 if send_button:
                     await send_button.click()
                     await asyncio.sleep(random.uniform(2, 3))
-                    self.logger.info(f"成功发送打招呼语到职位: {job_info['title']} (模板内容已发送)")
-                    return True
+                    
+                    # 验证发送是否成功
+                    success = await self._verify_message_sent(job_info)
+                    if success:
+                        self.logger.info(f"✅ 成功发送打招呼语到职位: {job_info['title']} (模板内容已发送)")
+                        return True
+                    else:
+                        self.logger.warning(f"⚠️ 发送按钮点击后未检测到成功标识: {job_info['title']}")
+                        return False
                 else:
                     # 尝试按回车键发送
                     self.logger.info("未找到发送按钮，尝试按回车键发送")
                     await chat_input.press("Enter")
                     await asyncio.sleep(random.uniform(2, 3))
-                    self.logger.info(f"通过回车键发送打招呼语到职位: {job_info['title']} (模板内容已发送)")
-                    return True
+                    
+                    # 验证发送是否成功
+                    success = await self._verify_message_sent(job_info)
+                    if success:
+                        self.logger.info(f"✅ 通过回车键发送打招呼语到职位: {job_info['title']} (模板内容已发送)")
+                        return True
+                    else:
+                        self.logger.warning(f"⚠️ 回车键发送后未检测到成功标识: {job_info['title']}")
+                        return False
 
             except Exception as e:
                 self.logger.error(f"填写或发送消息失败: {e}")
@@ -965,6 +1327,126 @@ class BossSubmitter:
 
         except Exception as e:
             self.logger.error(f"处理聊天页面失败 {job_info['title']}: {e}")
+            return False
+
+    async def _verify_message_sent(self, job_info: Dict[str, str]) -> bool:
+        """
+        验证消息是否发送成功
+        通过检测页面变化、成功提示或URL跳转来判断
+        
+        Args:
+            job_info: 职位信息
+            
+        Returns:
+            bool: 是否发送成功
+        """
+        try:
+            # 等待页面响应
+            await asyncio.sleep(2)
+            
+            # 检查是否有成功提示
+            success_indicators = [
+                "发送成功",
+                "已发送",
+                "消息已发送",
+                "投递成功",
+                "已投递"
+            ]
+            
+            for indicator in success_indicators:
+                try:
+                    element = await self.page.query_selector(f"text={indicator}")
+                    if element and await element.is_visible():
+                        self.logger.debug(f"检测到成功提示: {indicator}")
+                        return True
+                except Exception:
+                    continue
+            
+            # 检查URL是否发生跳转（通常表示操作成功）
+            current_url = self.page.url
+            if "geek" in current_url or "chat" in current_url or "message" in current_url:
+                self.logger.debug(f"检测到页面跳转到聊天页面: {current_url}")
+                return True
+            
+            # 检查输入框是否被清空（通常表示消息已发送）
+            try:
+                chat_input_selectors = [
+                    "textarea[placeholder*='和HR聊聊']",
+                    "textarea[placeholder*='打个招呼']",
+                    "textarea[placeholder*='聊聊']",
+                    ".chat-input textarea",
+                    "[contenteditable='true']",
+                    "input[type='text']",
+                    "textarea"
+                ]
+                
+                for selector in chat_input_selectors:
+                    try:
+                        input_element = await self.page.query_selector(selector)
+                        if input_element:
+                            if "contenteditable" in selector or await input_element.get_attribute("contenteditable"):
+                                content = await input_element.evaluate("element => element.textContent || element.innerText")
+                            else:
+                                content = await input_element.input_value()
+                            
+                            if not content or content.strip() == "":
+                                self.logger.debug("检测到输入框已清空，可能表示消息已发送")
+                                return True
+                            break
+                    except Exception:
+                        continue
+            except Exception as e:
+                self.logger.debug(f"检查输入框状态时出错: {e}")
+            
+            # 如果没有明确的成功标识，等待更长时间再次检查
+            await asyncio.sleep(3)
+            
+            # 再次检查页面URL
+            final_url = self.page.url
+            if final_url != current_url:
+                self.logger.debug(f"检测到页面URL变化: {current_url} -> {final_url}")
+                return True
+            
+            # 默认返回False，表示无法确认发送成功
+            self.logger.debug("未检测到明确的发送成功标识")
+            return False
+            
+        except Exception as e:
+            self.logger.error(f"验证消息发送状态时出错: {e}")
+            return False
+
+    async def _handle_chat_modal(self):
+        """
+        处理聊天弹窗
+        检查是否出现了弹窗式聊天界面，如果有则等待其完全加载
+        """
+        try:
+            # 检查是否有聊天弹窗出现
+            modal_selectors = [
+                ".dialog-container",
+                ".modal-dialog",
+                ".chat-dialog",
+                ".popup-chat",
+                ".chat-popup",
+                ".modal-body",
+                "[role='dialog']"
+            ]
+
+            for selector in modal_selectors:
+                try:
+                    modal = await self.page.query_selector(selector)
+                    if modal and await modal.is_visible():
+                        self.logger.info(f"检测到聊天弹窗: {selector}")
+                        # 等待弹窗完全加载
+                        await asyncio.sleep(random.uniform(2, 4))
+                        return True
+                except Exception:
+                    continue
+
+            return False
+
+        except Exception as e:
+            self.logger.debug(f"检查聊天弹窗时出错: {e}")
             return False
     
     async def batch_apply(self, jobs: List[Dict[str, str]]) -> List[Dict[str, Any]]:
@@ -1007,6 +1489,174 @@ class BossSubmitter:
                 self.logger.error(f"批量投递异常: {e}")
         
         return results
+    
+    async def _scroll_and_load_more(self) -> List[Dict[str, str]]:
+        """
+        滚动页面并加载更多职位
+        
+        Returns:
+            List[Dict]: 新加载的职位列表
+        """
+        if not self.page:
+            return []
+        
+        try:
+            # 检查当前页面状态
+            current_url = self.page.url
+            self.logger.info(f"滚动加载时当前URL: {current_url}")
+            
+            # 如果不在搜索结果页面，可能需要重新搜索
+            if "search" not in current_url and "job" not in current_url:
+                self.logger.warning("当前不在搜索结果页面，无法滚动加载")
+                return []
+            
+            # 记录滚动前的职位数量 - 使用与search_jobs一致的选择器
+            job_card_selectors = [
+                ".job-card-wrap",
+                ".job-card-box", 
+                ".job-list-box .job-card",
+                "li[data-jobid]",
+                ".job-list li",
+                ".job-card"
+            ]
+            
+            initial_jobs = []
+            for selector in job_card_selectors:
+                cards = await self.page.query_selector_all(selector)
+                if cards:
+                    initial_jobs = cards
+                    break
+            
+            initial_count = len(initial_jobs)
+            
+            self.logger.info(f"滚动前职位数量: {initial_count}")
+            
+            # 如果滚动前就没有职位，可能需要重新搜索
+            if initial_count == 0:
+                self.logger.warning("滚动前页面上没有职位，可能需要重新搜索")
+                return []
+            
+            # 滚动到页面底部
+            await self.page.evaluate("""
+                () => {
+                    window.scrollTo(0, document.body.scrollHeight);
+                }
+            """)
+            
+            # 等待新内容加载
+            await asyncio.sleep(3)
+            
+            # 检查是否有加载更多按钮
+            load_more_button = await self.page.query_selector(".load-more, .more-job, [class*='load'], [class*='more']")
+            if load_more_button:
+                try:
+                    await load_more_button.click()
+                    await asyncio.sleep(2)
+                    self.logger.info("点击了加载更多按钮")
+                except Exception as e:
+                    self.logger.debug(f"点击加载更多按钮失败: {e}")
+            
+            # 再次滚动确保加载
+            await self.page.evaluate("""
+                () => {
+                    window.scrollTo(0, document.body.scrollHeight);
+                }
+            """)
+            await asyncio.sleep(2)
+            
+            # 获取滚动后的职位数量 - 使用相同的选择器
+            final_jobs = []
+            for selector in job_card_selectors:
+                cards = await self.page.query_selector_all(selector)
+                if cards:
+                    final_jobs = cards
+                    break
+            
+            final_count = len(final_jobs)
+            
+            self.logger.info(f"滚动后职位数量: {final_count}")
+            
+            # 如果没有新职位加载，返回空列表
+            if final_count <= initial_count:
+                self.logger.info("滚动后未发现新职位")
+                return []
+            
+            # 提取新加载的职位信息
+            new_jobs_elements = final_jobs[initial_count:]
+            new_jobs = []
+            
+            for job_element in new_jobs_elements:
+                try:
+                    job_info = await self._extract_job_info_from_element(job_element)
+                    if job_info:
+                        # 使用筛选器过滤职位
+                        if self.job_filter.filter_job(job_info):
+                            new_jobs.append(job_info)
+                except Exception as e:
+                    self.logger.debug(f"提取职位信息失败: {e}")
+                    continue
+            
+            self.logger.info(f"滚动加载到 {len(new_jobs)} 个符合条件的新职位")
+            return new_jobs
+            
+        except Exception as e:
+            self.logger.error(f"滚动加载职位失败: {e}")
+            return []
+    
+    async def _extract_job_info_from_element(self, job_element) -> Optional[Dict[str, str]]:
+        """
+        从职位元素中提取职位信息
+        
+        Args:
+            job_element: 职位DOM元素
+            
+        Returns:
+            Optional[Dict]: 职位信息字典
+        """
+        try:
+            # 提取职位标题
+            title_element = await job_element.query_selector(".job-title, .job-name, [class*='title'], [class*='name']")
+            title = await title_element.inner_text() if title_element else "未知职位"
+            
+            # 提取公司名称
+            company_element = await job_element.query_selector(".company-name, .company, [class*='company']")
+            company = await company_element.inner_text() if company_element else "未知公司"
+            
+            # 提取薪资信息
+            salary_element = await job_element.query_selector(".salary, .pay, [class*='salary'], [class*='pay']")
+            salary = await salary_element.inner_text() if salary_element else "面议"
+            
+            # 提取地点信息
+            location_element = await job_element.query_selector(".job-area, .location, [class*='area'], [class*='location']")
+            location = await location_element.inner_text() if location_element else "未知地点"
+            
+            # 提取职位链接
+            link_element = await job_element.query_selector("a[href], .job-card-left a")
+            if link_element:
+                href = await link_element.get_attribute("href")
+                url = f"{self.config['base_url']}{href}" if href and href.startswith('/') else href
+            else:
+                url = ""
+            
+            # 提取职位描述（如果有）
+            desc_element = await job_element.query_selector(".job-desc, .description, [class*='desc']")
+            description = await desc_element.inner_text() if desc_element else ""
+            
+            job_info = {
+                "title": title.strip(),
+                "company": company.strip(),
+                "salary": salary.strip(),
+                "location": location.strip(),
+                "url": url,
+                "description": description.strip(),
+                "platform": "boss"
+            }
+            
+            return job_info
+            
+        except Exception as e:
+            self.logger.debug(f"提取职位信息失败: {e}")
+            return None
     
     async def get_applied_jobs_count(self) -> int:
         """

@@ -20,33 +20,61 @@ class JobFilter:
         self.config = config or {}
         self.logger = logging.getLogger(__name__)
         
-        # 软件测试相关关键词（必须包含）
-        self.test_keywords = {
-            # 核心测试关键词
-            "测试", "test", "testing", "tester", "qa", "qc",
-            # 具体测试职位
-            "测试工程师", "测试开发", "软件测试", "QA工程师", "质量保证",
-            "自动化测试", "功能测试", "性能测试", "接口测试", "测试专员",
-            "测试员", "测试岗", "Quality Assurance", "Test Engineer", "Software Test",
-            "Automation Test", "Performance Test", "API Test", "Manual Test",
-            "测试经理", "测试主管", "测试负责人", "测试架构师", "测试总监"
-        }
+        # 根据搜索关键词动态设置目标关键词
+        search_keywords = self.config.get("search_keywords", ["测试工程师"])
+
+        if any("生产计划" in kw or "计划管理" in kw or "生产管理" in kw for kw in search_keywords):
+            # 生产计划管理相关关键词
+            self.test_keywords = {
+                # 核心计划管理关键词
+                "生产计划", "计划管理", "生产管理", "物料管理", "PMC", "PC", "生产调度",
+                "生产计划员", "生产计划专员", "生产计划工程师", "计划专员", "计划工程师",
+                "物料计划", "物料专员", "物料工程师", "供应链", "MRP", "ERP",
+                "生产排程", "排程", "调度", "产能规划", "需求计划", "主生产计划",
+                "Production Planning", "Material Planning", "Production Control",
+                "Supply Chain", "Manufacturing Planning", "Capacity Planning"
+            }
+        else:
+            # 软件测试相关关键词（必须包含）
+            self.test_keywords = {
+                # 核心测试关键词
+                "测试", "test", "testing", "tester", "qa", "qc",
+                # 具体测试职位
+                "测试工程师", "测试开发", "软件测试", "QA工程师", "质量保证",
+                "自动化测试", "功能测试", "性能测试", "接口测试", "测试专员",
+                "测试员", "测试岗", "Quality Assurance", "Test Engineer", "Software Test",
+                "Automation Test", "Performance Test", "API Test", "Manual Test",
+                "测试经理", "测试主管", "测试负责人", "测试架构师", "测试总监"
+            }
         
-        # 测试技能关键词（加分项）
-        self.skill_keywords = {
-            "selenium", "appium", "postman", "jmeter", "loadrunner", "pytest",
-            "unittest", "testng", "cucumber", "robot framework", "cypress",
-            "playwright", "webdriver", "api测试", "接口自动化", "ui自动化",
-            "python", "java", "javascript", "sql", "linux", "docker",
-            "jenkins", "git", "敏捷测试", "黑盒测试", "白盒测试", "灰盒测试"
-        }
+        # 根据职位类型设置技能关键词（加分项）
+        if any("生产计划" in kw or "计划管理" in kw or "生产管理" in kw for kw in search_keywords):
+            # 生产计划管理技能关键词
+            self.skill_keywords = {
+                "SAP", "ERP", "MRP", "MES", "WMS", "APS", "Oracle", "用友", "金蝶",
+                "Excel", "数据分析", "Python", "SQL", "Power BI", "Tableau",
+                "精益生产", "JIT", "看板", "5S", "六西格玛", "PDCA", "TPM",
+                "ISO9001", "TS16949", "供应链管理", "库存管理", "成本控制",
+                "产能分析", "需求预测", "物料清单", "BOM", "工艺流程", "生产工艺"
+            }
+        else:
+            # 测试技能关键词
+            self.skill_keywords = {
+                "selenium", "appium", "postman", "jmeter", "loadrunner", "pytest",
+                "unittest", "testng", "cucumber", "robot framework", "cypress",
+                "playwright", "webdriver", "api测试", "接口自动化", "ui自动化",
+                "python", "java", "javascript", "sql", "linux", "docker",
+                "jenkins", "git", "敏捷测试", "黑盒测试", "白盒测试", "灰盒测试"
+            }
         
         # 排除关键词（包含这些词的职位将被过滤掉）
         self.exclude_keywords = {
             "销售", "市场", "运营", "客服", "行政", "人事", "财务", "会计",
             "前台", "实习", "兼职", "临时", "外包", "派遣",
             "网络推广", "电话销售", "业务员", "代理", "中介", "保险",
-            "房产", "金融", "投资", "理财", "贷款", "信用卡"
+            "房产", "金融", "投资", "理财", "贷款", "信用卡",
+            # 2026年相关关键词
+            "2026届", "2026年", "2026", "26届"
         }
         
         # 公司类型排除（可选）
@@ -99,8 +127,7 @@ class JobFilter:
             
             return 0, 0
             
-        except Exception as e:
-            self.logger.warning(f"解析薪资失败: {salary_text}, 错误: {e}")
+        except Exception:
             return 0, 0
     
     def _is_test_related(self, job_title: str, job_description: str = "") -> bool:
@@ -261,6 +288,7 @@ class JobFilter:
         company = job_info.get("company", "")
         salary = job_info.get("salary", "")
         description = job_info.get("description", "")
+        location = job_info.get("location", "")
         
         # 1. 检查是否为测试相关职位
         if not self._is_test_related(title, description):
@@ -273,7 +301,6 @@ class JobFilter:
             return result
         
         # 3. 检查地点筛选
-        location = job_info.get("location", "")
         if not self._check_location_filter(location):
             result["reasons"].append(f"地点不符合筛选条件: {location}")
             return result
@@ -319,7 +346,7 @@ class JobFilter:
             if result["passed"]:
                 passed_count += 1
         
-        self.logger.info(f"职位筛选完成: {len(jobs)} 个职位中有 {passed_count} 个通过筛选")
+        # 筛选完成
         
         return results
     

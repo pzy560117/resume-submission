@@ -32,7 +32,10 @@ class LiepinSubmitter:
         self.logger = logging.getLogger(__name__)
         self.login_manager = LoginManager()
         self.delay_manager = DelayManager(config.get("delay_config", {}))
-        self.job_filter = JobFilter(config.get("filter_config", {}))
+        # 将搜索关键词传递给筛选器
+        filter_config = config.get("filter_config", {})
+        filter_config["search_keywords"] = config.get("search_keywords", ["测试工程师"])
+        self.job_filter = JobFilter(filter_config)
 
         # 🔧 新增：职位索引管理系统
         self.current_job_index = 0  # 当前投递的职位索引

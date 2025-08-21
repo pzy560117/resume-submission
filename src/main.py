@@ -20,6 +20,7 @@ from src.core.logger import setup_logging
 from src.core.multi_thread import MultiThreadSubmitter
 from src.platforms.boss import BossSubmitter
 from src.platforms.liepin import LiepinSubmitter
+from src.platforms.zhilian import ZhilianSubmitter
 
 
 class ResumeAutoSubmitter:
@@ -148,6 +149,8 @@ class ResumeAutoSubmitter:
                 return BossSubmitter(platform_config, account)
             elif platform_name == "liepin":
                 return LiepinSubmitter(platform_config, account)
+            elif platform_name == "zhilian":
+                return ZhilianSubmitter(platform_config, account)
             else:
                 self.logger.warning(f"未知平台: {platform_name}")
                 return None
@@ -171,8 +174,22 @@ class ResumeAutoSubmitter:
 
             self.logger.info(f"开始投递任务 - 关键词: {search_keywords}, 地点: {location}")
 
-            # 执行并行投递
-            results = await self.multi_submitter.run_all_platforms(search_keywords[0], location)
+            # 循环搜索所有关键词
+            all_results = []
+            for keyword in search_keywords:
+                self.logger.info(f"正在搜索关键词: {keyword}")
+                # 执行并行投递
+                results = await self.multi_submitter.run_all_platforms(keyword, location)
+                all_results.append(results)
+                
+                # 关键词之间添加延迟
+                if len(search_keywords) > 1:
+                    delay = random.randint(10, 30)
+                    self.logger.info(f"关键词搜索完成，等待 {delay} 秒后搜索下一个关键词")
+                    await asyncio.sleep(delay)
+
+            # 合并所有结果
+            merged_results = self._merge_search_results(all_results)
 
             # 生成统计信息
             stats = self.multi_submitter.get_statistics()
@@ -180,7 +197,7 @@ class ResumeAutoSubmitter:
             # 记录统计日志
             self.logger_manager.log_statistics(stats)
 
-            return stats
+            return merged_results
 
         except Exception as e:
             self.logger.error(f"运行投递任务失败: {e}")
@@ -190,6 +207,60 @@ class ResumeAutoSubmitter:
                 "total_applications_sent": 0,
                 "overall_success_rate": 0.0
             }
+    
+    def _merge_search_results(self, all_results: list) -> Dict[str, Any]:
+        """
+        合并多个关键词的搜索结果
+        
+        Args:
+            all_results: 所有关键词的搜索结果列表
+            
+        Returns:
+            Dict: 合并后的统计结果
+        """
+        merged_stats = {
+            "total_jobs_found": 0,
+            "total_applications_sent": 0,
+            "overall_success_rate": 0.0,
+            "platform_results": {},
+            "keywords_processed": len(all_results)
+        }
+        
+        total_sent = 0
+        total_found = 0
+        
+        for result in all_results:
+            if isinstance(result, dict):
+                total_found += result.get("total_jobs_found", 0)
+                total_sent += result.get("total_applications_sent", 0)
+                
+                # 合并平台结果
+                platform_results = result.get("platform_results", {})
+                for platform, stats in platform_results.items():
+                    if platform not in merged_stats["platform_results"]:
+                        merged_stats["platform_results"][platform] = {
+                            "jobs_found": 0,
+                            "applications_sent": 0,
+                            "success_rate": 0.0
+                        }
+                    
+                    merged_stats["platform_results"][platform]["jobs_found"] += stats.get("jobs_found", 0)
+                    merged_stats["platform_results"][platform]["applications_sent"] += stats.get("applications_sent", 0)
+        
+        merged_stats["total_jobs_found"] = total_found
+        merged_stats["total_applications_sent"] = total_sent
+        
+        # 计算总体成功率
+        if total_found > 0:
+            merged_stats["overall_success_rate"] = (total_sent / total_found) * 100
+        
+        # 重新计算各平台成功率
+        for platform in merged_stats["platform_results"]:
+            platform_stats = merged_stats["platform_results"][platform]
+            if platform_stats["jobs_found"] > 0:
+                platform_stats["success_rate"] = (platform_stats["applications_sent"] / platform_stats["jobs_found"]) * 100
+        
+        return merged_stats
 
     async def run_continuous_submission(self, max_applications: int = 50,
                                       max_duration_hours: int = 8,
@@ -258,7 +329,11 @@ class ResumeAutoSubmitter:
             # 为每个平台维护职位队列，避免重复搜索
             platform_job_queues = {platform: [] for platform in successful_platforms}
             platform_last_search = {platform: 0 for platform in successful_platforms}  # 记录上次搜索时间
+            platform_scroll_attempts = {platform: 0 for platform in successful_platforms}  # 滚动尝试次数
             last_platform = None  # 记录上一次使用的平台，用于智能延迟
+            
+            # 记录已投递的职位，避免重复投递（使用职位标题+公司名作为唯一标识）
+            applied_jobs = set()
 
             while (datetime.now() < end_time and
                    successful_applications < max_applications):
@@ -275,23 +350,57 @@ class ResumeAutoSubmitter:
 
                     self.logger.info(f"使用 {current_platform} 平台，关键词 '{current_keyword}' 搜索职位 (第{search_cycle + 1}轮)")
 
-                    # 检查当前平台的职位队列是否为空，或者距离上次搜索超过5分钟
-                    current_time = time.time()
-                    need_search = (not platform_job_queues[current_platform] or
-                                 current_time - platform_last_search[current_platform] > 300)  # 5分钟
-
-                    if need_search:
+                    # 只有在队列为空时才搜索新职位
+                    if not platform_job_queues[current_platform]:
                         # 搜索职位并更新队列
                         self.logger.info(f"为 {current_platform} 平台搜索新职位...")
-                        jobs = await current_submitter.search_jobs(current_keyword, location)
-                        platform_job_queues[current_platform] = jobs
-                        platform_last_search[current_platform] = current_time
+                        
+                        # 搜索→滚动→筛选的新逻辑
+                        if platform_scroll_attempts[current_platform] < 10:
+                            platform_scroll_attempts[current_platform] += 1
+                            self.logger.info(f"{current_platform} 平台尝试滚动加载更多职位 (第{platform_scroll_attempts[current_platform]}次)")
+                            
+                            # 直接使用滚动模式搜索，这样会先搜索再滚动
+                            jobs = await current_submitter.search_jobs(current_keyword, location, load_more=True)
+                            
+                            if jobs:
+                                self.logger.info(f"搜索+滚动后获得 {len(jobs)} 个职位")
+                                platform_scroll_attempts[current_platform] = 0  # 重置滚动计数
+                            else:
+                                self.logger.info(f"搜索+滚动未获得职位，尝试普通搜索")
+                                jobs = await current_submitter.search_jobs(current_keyword, location)
+                        else:
+                            self.logger.info(f"{current_platform} 平台滚动次数已达上限，使用普通搜索")
+                            jobs = await current_submitter.search_jobs(current_keyword, location)
+                        
+                        self.logger.info(f"最终获得 {len(jobs)} 个职位")
+                        
+                        # boss.py的search_jobs方法已经返回筛选后的职位，无需重复筛选
+                        # 直接使用返回的职位列表
+                        filtered_jobs = jobs
+                        
+                        # 过滤掉已投递的职位
+                        final_filtered_jobs = []
+                        for job in filtered_jobs:
+                            job_key = f"{job['title']}_{job['company']}"
+                            if job_key not in applied_jobs:
+                                final_filtered_jobs.append(job)
+                            else:
+                                self.logger.debug(f"🔄 过滤已投递职位: {job['title']} - {job['company']}")
+                        
+                        platform_job_queues[current_platform] = final_filtered_jobs
+                        platform_last_search[current_platform] = datetime.now()
                         keyword_index += 1  # 只有在搜索时才切换关键词
+                        
+                        self.logger.info(f"搜索到 {len(jobs)} 个职位，筛选后获得 {len(filtered_jobs)} 个合适职位，去重后剩余 {len(final_filtered_jobs)} 个新职位")
 
-                        if not jobs:
-                            self.logger.warning(f"{current_platform} 平台未找到匹配的职位，切换到下一个平台")
-                            continue
-
+                        # 如果最终没有合适职位，记录日志但不再进行额外滚动
+                        if not final_filtered_jobs:
+                            self.logger.info(f"{current_platform} 平台经过搜索、滚动、筛选后无合适职位，将在下次循环重试")
+                        else:
+                            # 有合适职位，重置滚动计数
+                            platform_scroll_attempts[current_platform] = 0
+                    
                     # 从当前平台的队列中取出一个职位进行投递
                     if not platform_job_queues[current_platform]:
                         self.logger.warning(f"{current_platform} 平台职位队列为空，切换到下一个平台")
@@ -301,10 +410,19 @@ class ResumeAutoSubmitter:
                     job = platform_job_queues[current_platform].pop(0)
                     self.logger.info(f"📋 从 {current_platform} 平台队列中取出职位: {job['title']} (队列剩余: {len(platform_job_queues[current_platform])})")
 
+                    # 检查是否已经投递过这个职位（使用职位标题+公司名作为唯一标识）
+                    job_key = f"{job['title']}_{job['company']}"
+                    if job_key in applied_jobs:
+                        self.logger.info(f"🔄 跳过已投递职位: {job['title']} - {job['company']}")
+                        continue
+
                     # 检查时间和成功投递数量限制
                     if (datetime.now() >= end_time or
                         successful_applications >= max_applications):
                         break
+
+                    # 将职位添加到已投递记录中（无论投递成功与否）
+                    applied_jobs.add(job_key)
 
                     # 投递单个职位
                     self.logger.debug(f"尝试投递职位: {job['title']} - {job['company']} (平台: {current_platform})")
@@ -329,7 +447,11 @@ class ResumeAutoSubmitter:
                         search_cycle += 1  # 增加轮次计数
                         continue
                     else:
-                        self.logger.warning(f"投递失败第 {total_applications} 次尝试: {job['title']} - {job['company']} (成功: {successful_applications})")
+                        self.logger.warning(f"❌ 投递失败第 {total_applications} 次尝试: {job['title']} - {job['company']} (成功: {successful_applications})")
+                        
+                        # 投递失败的职位不再重新放回队列，直接跳过
+                        # 这样可以避免重复投递相同的职位
+                        self.logger.info(f"🚫 跳过失败职位: {job['title']}，继续处理下一个职位")
 
                         # 失败后的短暂延迟（避免过快重试）
                         short_delay = random.uniform(3, 8)
@@ -338,7 +460,7 @@ class ResumeAutoSubmitter:
 
                         # 失败后也切换到下一个平台
                         last_platform = current_platform  # 更新上一次使用的平台
-                        self.logger.info(f"❌ 投递失败，准备切换到下一个平台...")
+                        self.logger.info(f"🔄 投递失败，准备切换到下一个平台...")
                         search_cycle += 1  # 增加轮次计数
                         continue
 

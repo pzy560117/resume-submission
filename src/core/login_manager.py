@@ -123,28 +123,51 @@ class LoginManager:
             
             current_url = page.url
             
-            # 根据不同平台的特征判断登录状态（使用更宽松的检查策略）
+            # 根据不同平台的特征判断登录状态（统一严格检查策略）
             if platform == "boss":
-                # Boss直聘：多重检查策略
+                # Boss直聘：严格检查策略
                 # 1. URL检查：不在登录页面
                 url_check = "login" not in current_url.lower() and "passport" not in current_url.lower()
-                # 2. 页面内容检查：查找登录相关的文本
+                # 2. 页面内容检查：必须同时满足多个条件
                 page_content = await page.content()
-                content_check = "登录" not in page_content or "我的简历" in page_content or "投递" in page_content
+                # 检查登录状态的多个指标
+                login_indicators = [
+                    "我的简历" in page_content,
+                    "投递" in page_content, 
+                    "个人中心" in page_content,
+                    "消息" in page_content,
+                    "收藏" in page_content,
+                    "立即沟通" in page_content,
+                    "data-userid" in page_content,  # 用户ID存在表示已登录
+                    "退出登录" in page_content
+                ]
+                # 修复：必须有登录指标且没有登录提示
+                has_login_indicators = any(login_indicators)
+                no_login_prompt = "请登录" not in page_content and "登录" not in page_content
+                content_check = has_login_indicators and no_login_prompt
                 is_logged_in = url_check and content_check
+                
+                # 调试信息
+                self.logger.debug(f"boss URL检查: {url_check}, 内容检查: {content_check}")
+                self.logger.debug(f"boss 登录指标: {[i for i, indicator in enumerate(login_indicators) if indicator]}")
+                self.logger.debug(f"boss 有登录指标: {has_login_indicators}, 无登录提示: {no_login_prompt}")
 
             elif platform == "job51":
-                # 51Job：多重检查策略
+                # 51job：严格检查策略
                 url_check = "login" not in current_url.lower() and "passport" not in current_url.lower()
                 page_content = await page.content()
-                content_check = "登录" not in page_content or "我的51job" in page_content or "简历" in page_content
+                has_login_indicators = "我的51job" in page_content or "简历" in page_content or "投递" in page_content
+                no_login_prompt = "登录" not in page_content and "请登录" not in page_content
+                content_check = has_login_indicators and no_login_prompt
                 is_logged_in = url_check and content_check
 
             elif platform == "liepin":
-                # 猎聘：多重检查策略
+                # 猎聘：严格检查策略
                 url_check = "login" not in current_url.lower() and "passport" not in current_url.lower()
                 page_content = await page.content()
-                content_check = "登录" not in page_content or "我的猎聘" in page_content or "简历" in page_content
+                has_login_indicators = "我的猎聘" in page_content or "简历" in page_content or "投递" in page_content
+                no_login_prompt = "登录" not in page_content and "请登录" not in page_content
+                content_check = has_login_indicators and no_login_prompt
                 is_logged_in = url_check and content_check
 
             else:
