@@ -106,9 +106,10 @@ class ResumeAutoSubmitter:
                     self.logger.warning(f"平台 {platform_name} 缺少账户信息，跳过")
                     continue
                 
-                # 创建平台投递器（添加resume配置和起始页码）
+                # 创建平台投递器（添加resume配置、filter_config和起始页码）
                 enhanced_config = platform_config.copy()
                 enhanced_config["resume"] = self.config.get("resume", {})
+                enhanced_config["filter_config"] = self.config.get("filter_config", {})
 
                 # 为猎聘平台添加起始页码配置
                 if platform_name == "liepin":
