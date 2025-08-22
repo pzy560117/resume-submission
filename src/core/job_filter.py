@@ -202,10 +202,16 @@ class JobFilter:
             return {"passed": True, "reason": "无地点信息，默认通过"}
 
         job_location_lower = job_location.lower()
-
+        
+        # 提取主要城市名称（取第一个城市名）
+        # 处理格式如："深圳·南山区·科技园"、"北京·朝阳区"、"上海市·浦东新区" 等
+        main_city = self._extract_main_city(job_location)
+        
         # 检查排除地点
         for excluded in self.excluded_locations:
-            if excluded.lower() in job_location_lower:
+            excluded_lower = excluded.lower()
+            # 精确匹配主城市或包含匹配
+            if (main_city and excluded_lower == main_city.lower()) or excluded_lower in job_location_lower:
                 return {
                     "passed": False, 
                     "reason": f"地点'{job_location}'在排除列表中(匹配: {excluded})"
@@ -217,16 +223,70 @@ class JobFilter:
 
         # 检查是否在允许地点列表中
         for allowed in self.allowed_locations:
-            if allowed.lower() in job_location_lower:
+            allowed_lower = allowed.lower()
+            # 优先精确匹配主城市，如果主城市匹配则通过
+            if main_city and allowed_lower == main_city.lower():
                 return {
                     "passed": True, 
-                    "reason": f"地点'{job_location}'在允许列表中(匹配: {allowed})"
+                    "reason": f"地点'{job_location}'在允许列表中(城市匹配: {allowed})"
+                }
+            # 如果主城市不匹配，则检查是否在地点字符串开头
+            elif job_location_lower.startswith(allowed_lower):
+                return {
+                    "passed": True, 
+                    "reason": f"地点'{job_location}'在允许列表中(开头匹配: {allowed})"
                 }
 
         return {
             "passed": False, 
-            "reason": f"地点'{job_location}'不在允许列表中(允许: {', '.join(self.allowed_locations)})"
+            "reason": f"地点'{job_location}'不在允许列表中(主城市: {main_city}, 允许: {', '.join(self.allowed_locations)})"
         }
+    
+    def _extract_main_city(self, job_location: str) -> Optional[str]:
+        """
+        从职位地点中提取主要城市名称
+        
+        Args:
+            job_location: 职位地点，如"深圳·南山区·科技园"、"北京市朝阳区"
+            
+        Returns:
+            Optional[str]: 主要城市名称，如"深圳"、"北京"
+        """
+        if not job_location:
+            return None
+            
+        # 移除常见的后缀
+        location = job_location.strip()
+        
+        # 处理用·分隔的格式："深圳·南山区·科技园"
+        if '·' in location:
+            parts = location.split('·')
+            if parts:
+                main_city = parts[0].strip()
+                # 移除"市"后缀
+                if main_city.endswith('市'):
+                    main_city = main_city[:-1]
+                return main_city
+        
+        # 处理其他格式，提取第一个城市名
+        # 匹配常见城市名模式
+        import re
+        city_pattern = r'^([^市区县州]+(?:市|州)?)[市区县·\s]'
+        match = re.match(city_pattern, location)
+        if match:
+            city = match.group(1)
+            # 移除"市"后缀
+            if city.endswith('市'):
+                city = city[:-1]
+            return city
+            
+        # 如果无法解析，返回原始字符串的前几个字符作为城市名
+        # 处理简单格式如"北京"、"上海"等
+        for city in ['北京', '上海', '广州', '深圳', '杭州', '成都', '南京', '武汉', '西安', '苏州', '天津', '重庆']:
+            if location.startswith(city):
+                return city
+                
+        return None
     
     def _check_hr_activity_filter(self, hr_activity_time: str) -> bool:
         """
