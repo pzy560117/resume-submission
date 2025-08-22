@@ -89,6 +89,10 @@ class JobFilter:
         # 地点过滤（可选）
         self.allowed_locations = self.config.get("allowed_locations", [])  # 空列表表示不限制地点
         self.excluded_locations = self.config.get("excluded_locations", [])
+        
+        # HR活跃时间筛选配置
+        self.hr_activity_filter_enabled = self.config.get("hr_activity_filter_enabled", True)
+        self.max_hr_inactive_days = self.config.get("max_hr_inactive_days", 3)  # 默认3天内活跃
     
     def _extract_salary_range(self, salary_text: str) -> tuple:
         """
@@ -184,7 +188,7 @@ class JobFilter:
 
         return False
 
-    def _check_location_filter(self, job_location: str) -> bool:
+    def _check_location_filter(self, job_location: str) -> Dict[str, Any]:
         """
         检查地点是否符合筛选条件
 
@@ -192,29 +196,89 @@ class JobFilter:
             job_location: 职位地点
 
         Returns:
-            bool: 是否通过地点筛选
+            Dict[str, Any]: 包含筛选结果和原因的字典
         """
         if not job_location:
-            return True  # 如果没有地点信息，默认通过
+            return {"passed": True, "reason": "无地点信息，默认通过"}
 
-        job_location = job_location.lower()
+        job_location_lower = job_location.lower()
 
         # 检查排除地点
         for excluded in self.excluded_locations:
-            if excluded.lower() in job_location:
-                return False
+            if excluded.lower() in job_location_lower:
+                return {
+                    "passed": False, 
+                    "reason": f"地点'{job_location}'在排除列表中(匹配: {excluded})"
+                }
 
         # 如果没有设置允许地点列表，则不限制
         if not self.allowed_locations:
-            return True
+            return {"passed": True, "reason": "未设置允许地点列表，默认通过"}
 
         # 检查是否在允许地点列表中
         for allowed in self.allowed_locations:
-            if allowed.lower() in job_location:
-                return True
+            if allowed.lower() in job_location_lower:
+                return {
+                    "passed": True, 
+                    "reason": f"地点'{job_location}'在允许列表中(匹配: {allowed})"
+                }
 
+        return {
+            "passed": False, 
+            "reason": f"地点'{job_location}'不在允许列表中(允许: {', '.join(self.allowed_locations)})"
+        }
+    
+    def _check_hr_activity_filter(self, hr_activity_time: str) -> bool:
+        """
+        检查HR活跃时间是否符合筛选条件
+        
+        Args:
+            hr_activity_time: HR活跃时间信息，如"今日活跃"、"3天内活跃"等
+            
+        Returns:
+            bool: 是否通过HR活跃时间筛选
+        """
+        if not self.hr_activity_filter_enabled:
+            return True  # 如果未启用HR活跃时间筛选，默认通过
+            
+        if hr_activity_time is None:
+            # 如果HR活跃时间为None（搜索阶段），跳过筛选，在投递阶段再筛选
+            return True
+            
+        if not hr_activity_time:
+            # 如果HR活跃时间为空字符串（投递阶段获取失败），不通过筛选
+            return False
+            
+        hr_activity_time = hr_activity_time.lower()
+        
+        # 定义活跃时间与天数的映射关系
+        activity_days_mapping = {
+            '今日活跃': 0,
+            '昨日活跃': 1,
+            '2天内活跃': 2,
+            '3天内活跃': 3,
+            '4天内活跃': 4,
+            '5天内活跃': 5,
+            '6天内活跃': 6,
+            '7天内活跃': 7,
+            '本周活跃': 7,
+            '活跃': 1  # 通用活跃状态，默认按1天处理
+        }
+        
+        # 检查HR活跃时间是否在允许范围内
+        for activity_text, days in activity_days_mapping.items():
+            if activity_text in hr_activity_time:
+                if days <= self.max_hr_inactive_days:
+                    self.logger.debug(f"HR活跃时间 '{hr_activity_time}' 通过筛选 (活跃天数: {days}, 最大允许: {self.max_hr_inactive_days})")
+                    return True
+                else:
+                    self.logger.debug(f"HR活跃时间 '{hr_activity_time}' 未通过筛选 (活跃天数: {days}, 最大允许: {self.max_hr_inactive_days})")
+                    return False
+        
+        # 如果没有匹配到已知的活跃时间模式，默认不通过
+        self.logger.debug(f"未识别的HR活跃时间格式: '{hr_activity_time}'，不通过筛选")
         return False
-
+    
     def _calculate_relevance_score(self, job_info: Dict[str, str]) -> float:
         """
         计算职位相关性分数
@@ -301,8 +365,9 @@ class JobFilter:
             return result
         
         # 3. 检查地点筛选
-        if not self._check_location_filter(location):
-            result["reasons"].append(f"地点不符合筛选条件: {location}")
+        location_check = self._check_location_filter(location)
+        if not location_check["passed"]:
+            result["reasons"].append(location_check["reason"])
             return result
 
         # 4. 检查薪资范围
@@ -312,11 +377,20 @@ class JobFilter:
                 result["reasons"].append(f"薪资不在期望范围内: {min_sal}-{max_sal}k")
                 return result
         
-        # 5. 计算相关性分数
+        # 5. 检查HR活跃时间筛选
+        hr_activity_time = job_info.get("hr_activity_time", "")
+        if not self._check_hr_activity_filter(hr_activity_time):
+            if hr_activity_time:
+                result["reasons"].append(f"HR活跃时间不符合要求: {hr_activity_time} (要求{self.max_hr_inactive_days}天内活跃)")
+            else:
+                result["reasons"].append(f"缺少HR活跃时间信息 (要求{self.max_hr_inactive_days}天内活跃)")
+            return result
+        
+        # 6. 计算相关性分数
         score = self._calculate_relevance_score(job_info)
         result["score"] = score
 
-        # 6. 设置通过阈值（降低默认阈值以包含更多测试职位）
+        # 7. 设置通过阈值（降低默认阈值以包含更多测试职位）
         min_score = self.config.get("min_relevance_score", 20)
         if score >= min_score:
             result["passed"] = True

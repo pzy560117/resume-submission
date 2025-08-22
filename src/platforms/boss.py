@@ -728,12 +728,16 @@ class BossSubmitter:
                         self.logger.warning(f"职位卡片 {i+1} 没有详情页链接: {job_info_raw['title']}")
                         continue
 
+                    # 注意：HR活跃时间将在投递时获取，避免搜索阶段频繁页面导航
+                    hr_activity_time = None  # 搜索阶段不获取，投递时再获取
+
                     job_info = {
                         "title": job_info_raw['title'],
                         "company": job_info_raw['company'] or "未知公司",
                         "salary": job_info_raw['salary'] or "薪资面议",
                         "location": job_info_raw['location'] or location,
                         "url": detail_url,  # 使用职位详情页URL
+                        "hr_activity_time": hr_activity_time,  # 添加HR活跃时间
                         # 不设置button_index，让其走详情页投递流程
                     }
 
@@ -791,6 +795,37 @@ class BossSubmitter:
                 self.logger.warning("已达到每日投递限制")
                 error_type = "daily_limit_reached"
                 error_message = "已达到每日投递限制"
+                return False
+
+            # HR活跃时间筛选：如果职位还没有HR活跃时间信息，先获取并筛选
+            if not job_info.get("hr_activity_time"):
+                self.logger.debug(f"职位 {job_info['title']} 缺少HR活跃时间信息，先获取")
+                # 临时导航到职位详情页获取HR活跃时间
+                try:
+                    await self.page.goto(job_info['url'], wait_until="load", timeout=30000)
+                    await asyncio.sleep(random.uniform(1, 2))
+                    hr_activity_time = await self._extract_hr_activity_time()
+                    job_info["hr_activity_time"] = hr_activity_time
+                    self.logger.debug(f"获取到HR活跃时间: {hr_activity_time}")
+                except Exception as e:
+                    self.logger.warning(f"获取HR活跃时间失败: {e}")
+                    job_info["hr_activity_time"] = None
+            
+            # 使用JobFilter进行完整筛选检查（包括城市筛选、HR活跃时间等）
+            filter_result = self.job_filter.filter_job(job_info)
+            if not filter_result["passed"]:
+                reasons = ", ".join(filter_result["reasons"])
+                self.logger.info(f"职位 {job_info['title']} 未通过筛选: {reasons} (地点: {job_info.get('location', '未知')})")
+                return False
+            else:
+                self.logger.debug(f"职位 {job_info['title']} 通过所有筛选条件 (地点: {job_info.get('location', '未知')})")
+                
+            # 额外的城市筛选日志记录
+            location_check = self.job_filter._check_location_filter(job_info.get('location', ''))
+            if location_check["passed"]:
+                self.logger.info(f"✓ 城市筛选通过: {job_info['title']} - {job_info.get('location', '未知')}")
+            else:
+                self.logger.warning(f"✗ 城市筛选失败: {job_info['title']} - {job_info.get('location', '未知')} - {location_check['reason']}")
                 return False
 
             # 智能状态检测 - 检查职位状态但强制投递
@@ -978,7 +1013,7 @@ class BossSubmitter:
 
     async def _navigate_to_job_detail(self, job_info: Dict[str, str]) -> bool:
         """
-        导航到职位详情页
+        导航到职位详情页并提取HR活跃时间
 
         Args:
             job_info: 职位信息
@@ -989,12 +1024,26 @@ class BossSubmitter:
         try:
             await self.page.goto(job_info["url"], wait_until="load", timeout=60000)
             await asyncio.sleep(random.uniform(2, 4))
+            
+            # 提取HR活跃时间信息
+            hr_activity = await self._extract_hr_activity_time()
+            if hr_activity:
+                job_info["hr_activity_time"] = hr_activity
+                self.logger.info(f"提取到HR活跃时间: {hr_activity}")
+            
             return True
         except TimeoutError:
             self.logger.warning(f"职位详情页加载超时，尝试降级策略: {job_info['title']}")
             try:
                 await self.page.goto(job_info["url"], wait_until="domcontentloaded", timeout=60000)
                 await asyncio.sleep(random.uniform(4, 6))
+                
+                # 降级策略下也尝试提取HR活跃时间
+                hr_activity = await self._extract_hr_activity_time()
+                if hr_activity:
+                    job_info["hr_activity_time"] = hr_activity
+                    self.logger.info(f"降级策略下提取到HR活跃时间: {hr_activity}")
+                
                 return True
             except TimeoutError:
                 self.logger.error(f"职位详情页无法加载: {job_info['title']}")
@@ -1731,3 +1780,149 @@ class BossSubmitter:
         except Exception as e:
             self.logger.error(f"获取资料完善度失败: {e}")
             return {"completion_rate": 0, "missing_items": [], "suggestions": []}
+    
+    async def _extract_hr_activity_time(self) -> Optional[str]:
+        """
+        从职位详情页提取HR活跃时间信息
+        
+        Returns:
+            Optional[str]: HR活跃时间信息，如"今日活跃"、"3天内活跃"等，如果未找到则返回None
+        """
+        try:
+            # 等待页面加载完成
+            await asyncio.sleep(1)
+            
+            # 多种可能的HR活跃时间选择器
+            hr_activity_selectors = [
+                # 基于页面快照中观察到的结构
+                "h2:has-text('活跃')",  # 包含"活跃"文本的h2标题
+                "[class*='boss-info'] h2",  # HR信息区域的h2标题
+                "[class*='recruiter'] h2",  # 招聘者信息区域
+                "h2[class*='name']",  # 姓名相关的h2标题
+                
+                # 通用选择器
+                "*:has-text('今日活跃')",
+                "*:has-text('昨日活跃')",
+                "*:has-text('3天内活跃')",
+                "*:has-text('本周活跃')",
+                "*:has-text('活跃')",
+                
+                # CSS选择器方式
+                "[class*='active']",
+                "[class*='time']",
+                "[class*='status']"
+            ]
+            
+            # 尝试使用JavaScript直接搜索包含活跃时间的文本
+            hr_activity_text = await self.page.evaluate("""
+                () => {
+                    // 搜索包含活跃时间关键词的文本节点
+                    const activityKeywords = ['今日活跃', '昨日活跃', '3天内活跃', '本周活跃', '活跃'];
+                    
+                    // 遍历所有文本节点
+                    const walker = document.createTreeWalker(
+                        document.body,
+                        NodeFilter.SHOW_TEXT,
+                        null,
+                        false
+                    );
+                    
+                    let node;
+                    while (node = walker.nextNode()) {
+                        const text = node.textContent.trim();
+                        for (const keyword of activityKeywords) {
+                            if (text.includes(keyword)) {
+                                // 获取父元素的完整文本内容
+                                const parentText = node.parentElement?.textContent?.trim();
+                                if (parentText) {
+                                    return parentText;
+                                }
+                                return text;
+                            }
+                        }
+                    }
+                    
+                    // 如果没有找到，尝试查找heading元素
+                    const headings = document.querySelectorAll('h1, h2, h3, h4, h5, h6');
+                    for (const heading of headings) {
+                        const text = heading.textContent.trim();
+                        for (const keyword of activityKeywords) {
+                            if (text.includes(keyword)) {
+                                return text;
+                            }
+                        }
+                    }
+                    
+                    return null;
+                }
+            """)
+            
+            if hr_activity_text:
+                # 提取活跃时间信息
+                activity_info = self._parse_activity_time(hr_activity_text)
+                if activity_info:
+                    self.logger.debug(f"成功提取HR活跃时间: {activity_info}")
+                    return activity_info
+            
+            # 如果JavaScript方法失败，尝试使用选择器
+            for selector in hr_activity_selectors:
+                try:
+                    elements = await self.page.query_selector_all(selector)
+                    for element in elements:
+                        if element:
+                            text = await element.inner_text()
+                            if text and ('活跃' in text):
+                                activity_info = self._parse_activity_time(text)
+                                if activity_info:
+                                    self.logger.debug(f"通过选择器 {selector} 提取HR活跃时间: {activity_info}")
+                                    return activity_info
+                except Exception as e:
+                    self.logger.debug(f"选择器 {selector} 查找失败: {e}")
+                    continue
+            
+            self.logger.debug("未找到HR活跃时间信息")
+            return None
+            
+        except Exception as e:
+            self.logger.error(f"提取HR活跃时间失败: {e}")
+            return None
+    
+    def _parse_activity_time(self, text: str) -> Optional[str]:
+        """
+        解析活跃时间文本，提取标准化的活跃时间信息
+        
+        Args:
+            text: 包含活跃时间的原始文本
+            
+        Returns:
+            Optional[str]: 标准化的活跃时间信息
+        """
+        if not text:
+            return None
+            
+        text = text.strip()
+        
+        # 活跃时间关键词映射
+        activity_patterns = {
+            '今日活跃': '今日活跃',
+            '昨日活跃': '昨日活跃', 
+            '3天内活跃': '3天内活跃',
+            '本周活跃': '本周活跃',
+            '1天内活跃': '今日活跃',
+            '2天内活跃': '2天内活跃',
+            '4天内活跃': '4天内活跃',
+            '5天内活跃': '5天内活跃',
+            '6天内活跃': '6天内活跃',
+            '7天内活跃': '本周活跃'
+        }
+        
+        # 检查是否包含活跃时间关键词
+        for pattern, standard_time in activity_patterns.items():
+            if pattern in text:
+                return standard_time
+        
+        # 如果只包含"活跃"但没有具体时间，返回通用活跃状态
+        if '活跃' in text:
+            return '活跃'
+            
+        return None
