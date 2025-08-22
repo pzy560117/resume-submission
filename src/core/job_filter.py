@@ -231,6 +231,7 @@ class JobFilter:
     def _check_hr_activity_filter(self, hr_activity_time: str) -> bool:
         """
         检查HR活跃时间是否符合筛选条件
+        只接受明确的3天内活跃关键字，对于模糊的'活跃'或提取不到的直接跳过
         
         Args:
             hr_activity_time: HR活跃时间信息，如"今日活跃"、"3天内活跃"等
@@ -247,36 +248,29 @@ class JobFilter:
             
         if not hr_activity_time:
             # 如果HR活跃时间为空字符串（投递阶段获取失败），不通过筛选
+            self.logger.debug(f"HR活跃时间为空，跳过该职位")
             return False
             
         hr_activity_time = hr_activity_time.lower()
         
-        # 定义活跃时间与天数的映射关系
-        activity_days_mapping = {
+        # 只接受明确的3天内活跃关键字，严格匹配
+        valid_activity_keywords = {
+            '刚刚活跃': 0,  # 最高优先级，实时活跃
             '今日活跃': 0,
             '昨日活跃': 1,
+            '1天内活跃': 1,
             '2天内活跃': 2,
-            '3天内活跃': 3,
-            '4天内活跃': 4,
-            '5天内活跃': 5,
-            '6天内活跃': 6,
-            '7天内活跃': 7,
-            '本周活跃': 7,
-            '活跃': 1  # 通用活跃状态，默认按1天处理
+            '3天内活跃': 3
         }
         
-        # 检查HR活跃时间是否在允许范围内
-        for activity_text, days in activity_days_mapping.items():
+        # 严格关键字匹配，只接受明确在3天内的活跃时间
+        for activity_text, days in valid_activity_keywords.items():
             if activity_text in hr_activity_time:
-                if days <= self.max_hr_inactive_days:
-                    self.logger.debug(f"HR活跃时间 '{hr_activity_time}' 通过筛选 (活跃天数: {days}, 最大允许: {self.max_hr_inactive_days})")
-                    return True
-                else:
-                    self.logger.debug(f"HR活跃时间 '{hr_activity_time}' 未通过筛选 (活跃天数: {days}, 最大允许: {self.max_hr_inactive_days})")
-                    return False
+                self.logger.debug(f"HR活跃时间 '{hr_activity_time}' 通过筛选 (活跃天数: {days}, 在3天内)")
+                return True
         
-        # 如果没有匹配到已知的活跃时间模式，默认不通过
-        self.logger.debug(f"未识别的HR活跃时间格式: '{hr_activity_time}'，不通过筛选")
+        # 对于模糊的'活跃'、'本周活跃'、'4天内活跃'等或未识别的格式，直接跳过
+        self.logger.debug(f"HR活跃时间 '{hr_activity_time}' 不在3天内或格式不明确，跳过该职位")
         return False
     
     def _calculate_relevance_score(self, job_info: Dict[str, str]) -> float:

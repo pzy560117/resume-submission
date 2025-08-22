@@ -442,7 +442,7 @@ class BossSubmitter:
             if load_more:
                 self.logger.info("开始滚动加载更多职位...")
                 scroll_count = 0
-                max_scrolls = 10  # 最多滚动10次
+                max_scrolls = 1  # 最多滚动10次
                 consecutive_failures = 0
                 max_consecutive_failures = 3  # 连续失败3次就停止
                 
@@ -1794,6 +1794,11 @@ class BossSubmitter:
             
             # 多种可能的HR活跃时间选择器
             hr_activity_selectors = [
+                # 基于实际页面结构发现的精确选择器
+                "span.boss-active-time",  # 最精确的HR活跃时间选择器
+                ".boss-active-time",  # 活跃时间的class选择器
+                "[class*='boss-active-time']",  # 包含boss-active-time的class
+                
                 # 基于页面快照中观察到的结构
                 "h2:has-text('活跃')",  # 包含"活跃"文本的h2标题
                 "[class*='boss-info'] h2",  # HR信息区域的h2标题
@@ -1816,8 +1821,20 @@ class BossSubmitter:
             # 尝试使用JavaScript直接搜索包含活跃时间的文本
             hr_activity_text = await self.page.evaluate("""
                 () => {
+                    // 首先尝试精确的boss-active-time选择器
+                    const bossActiveTimeElements = document.querySelectorAll('.boss-active-time, span.boss-active-time, [class*="boss-active-time"]');
+                    if (bossActiveTimeElements.length > 0) {
+                        for (const element of bossActiveTimeElements) {
+                            const text = element.textContent?.trim();
+                            if (text && text.includes('活跃')) {
+                                console.log('通过boss-active-time选择器找到HR活跃时间:', text);
+                                return text;
+                            }
+                        }
+                    }
+                    
                     // 搜索包含活跃时间关键词的文本节点
-                    const activityKeywords = ['今日活跃', '昨日活跃', '3天内活跃', '本周活跃', '活跃'];
+                    const activityKeywords = ['刚刚活跃', '今日活跃', '昨日活跃', '3天内活跃', '本周活跃', '活跃'];
                     
                     // 遍历所有文本节点
                     const walker = document.createTreeWalker(
@@ -1834,6 +1851,7 @@ class BossSubmitter:
                             if (text.includes(keyword)) {
                                 // 获取父元素的完整文本内容
                                 const parentText = node.parentElement?.textContent?.trim();
+                                console.log('通过文本节点找到HR活跃时间:', parentText || text);
                                 if (parentText) {
                                     return parentText;
                                 }
@@ -1848,11 +1866,13 @@ class BossSubmitter:
                         const text = heading.textContent.trim();
                         for (const keyword of activityKeywords) {
                             if (text.includes(keyword)) {
+                                console.log('通过heading元素找到HR活跃时间:', text);
                                 return text;
                             }
                         }
                     }
                     
+                    console.log('未找到HR活跃时间信息');
                     return null;
                 }
             """)
@@ -1902,18 +1922,19 @@ class BossSubmitter:
             
         text = text.strip()
         
-        # 活跃时间关键词映射
+        # 活跃时间关键词映射（按优先级排序，最活跃的在前）
         activity_patterns = {
+            '刚刚活跃': '刚刚活跃',  # 最高优先级
             '今日活跃': '今日活跃',
             '昨日活跃': '昨日活跃', 
-            '3天内活跃': '3天内活跃',
-            '本周活跃': '本周活跃',
             '1天内活跃': '今日活跃',
             '2天内活跃': '2天内活跃',
+            '3天内活跃': '3天内活跃',
             '4天内活跃': '4天内活跃',
             '5天内活跃': '5天内活跃',
             '6天内活跃': '6天内活跃',
-            '7天内活跃': '本周活跃'
+            '7天内活跃': '本周活跃',
+            '本周活跃': '本周活跃'
         }
         
         # 检查是否包含活跃时间关键词

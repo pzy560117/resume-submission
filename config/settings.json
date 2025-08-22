@@ -13,7 +13,7 @@
       "enabled": true,
       "base_url": "https://www.zhipin.com",
       "login_url": "https://www.zhipin.com/web/user/",
-      "search_keywords": ["系统测试", "软件测试", "功能测试"],
+      "search_keywords": ["软件测试", "测试工程师", "功能测试"],
       "location": "全国",
       "salary_range": "6k-15k",
       "max_applications_per_day": 500,
