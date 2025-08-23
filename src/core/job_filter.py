@@ -35,16 +35,22 @@ class JobFilter:
                 "Supply Chain", "Manufacturing Planning", "Capacity Planning"
             }
         else:
-            # 软件测试相关关键词（必须包含）
+            # 软件测试相关关键词（必须包含）- 扩展版本
             self.test_keywords = {
                 # 核心测试关键词
-                "测试", "test", "testing", "tester", "qa", "qc",
+                "测试", "test", "testing", "tester", "qa", "qc", "qe",
                 # 具体测试职位
-                "测试工程师", "测试开发", "软件测试", "QA工程师", "质量保证",
-                "自动化测试", "功能测试", "性能测试", "接口测试", "测试专员",
+                "测试工程师", "测试开发", "软件测试", "QA工程师", "质量保证", "质量工程师",
+                "自动化测试", "功能测试", "性能测试", "接口测试", "测试专员", "验证工程师",
                 "测试员", "测试岗", "Quality Assurance", "Test Engineer", "Software Test",
-                "Automation Test", "Performance Test", "API Test", "Manual Test",
-                "测试经理", "测试主管", "测试负责人", "测试架构师", "测试总监"
+                "Automation Test", "Performance Test", "API Test", "Manual Test", "Quality Engineer",
+                "测试经理", "测试主管", "测试负责人", "测试架构师", "测试总监",
+                # 扩展测试相关职位
+                "软件质量", "质量管控", "质量分析", "bug管理", "缺陷管理", "测试分析",
+                "游戏测试", "移动测试", "web测试", "安全测试", "兼容性测试", "压力测试",
+                "白盒测试", "黑盒测试", "灰盒测试", "回归测试", "集成测试", "单元测试",
+                "SDET", "SET", "QA Analyst", "Test Analyst", "Test Lead", "QA Lead",
+                "测试实施", "测试执行", "用例设计", "测试设计", "质检", "品控"
             }
         
         # 根据职位类型设置技能关键词（加分项）
@@ -348,31 +354,40 @@ class JobFilter:
         description = job_info.get("description", "").lower()
         text_to_check = title + " " + description
         
-        # 基础测试关键词匹配 (50分) - 提高基础分数
+        # 基础测试关键词匹配 (60分) - 提高基础分数以提高通过率
         test_keyword_matches = 0
+        core_test_keywords = {"测试", "test", "testing", "tester", "qa", "qc", "qe", "测试工程师", "QA工程师", "质量保证"}
+        
+        # 核心关键词匹配给高分，其他关键词给低分
         for keyword in self.test_keywords:
             if keyword.lower() in text_to_check:
-                test_keyword_matches += 1
+                if keyword in core_test_keywords:
+                    test_keyword_matches += 2  # 核心关键词给更高权重
+                else:
+                    test_keyword_matches += 1
 
-        # 至少匹配一个测试关键词就给25分基础分，每多一个再加5分
+        # 至少匹配一个测试关键词就给30分基础分，每多一个再加5分
         if test_keyword_matches > 0:
-            score += 25 + min(25, (test_keyword_matches - 1) * 5)
+            score += 30 + min(30, (test_keyword_matches - 1) * 5)
         else:
             score += 0
         
-        # 技能关键词匹配 (30分)
+        # 技能关键词匹配 (20分)
         skill_keyword_matches = 0
         for keyword in self.skill_keywords:
             if keyword.lower() in text_to_check:
                 skill_keyword_matches += 1
         
-        score += min(30, skill_keyword_matches * 3)
+        score += min(20, skill_keyword_matches * 2)
         
-        # 职位标题权重 (15分) - 调整为更合理的分数
+        # 职位标题权重 (15分) - 标题中的关键词更重要
         title_score = 0
         for keyword in self.test_keywords:
             if keyword.lower() in title:
-                title_score += 3  # 每个关键词3分
+                if keyword in core_test_keywords:
+                    title_score += 4  # 核心关键词在标题中给更高分
+                else:
+                    title_score += 2
 
         score += min(15, title_score)
         
@@ -445,12 +460,12 @@ class JobFilter:
         result["score"] = score
 
         # 7. 设置通过阈值（降低默认阈值以包含更多测试职位）
-        min_score = self.config.get("min_relevance_score", 20)
+        min_score = self.config.get("min_relevance_score", 10)  # 从20降低到10
         if score >= min_score:
             result["passed"] = True
             result["reasons"].append(f"相关性分数: {score:.1f}")
         else:
-            result["reasons"].append(f"相关性分数过低: {score:.1f} < {min_score}")
+            result["reasons"].append(f"相关性分数过低: {score:.1f} < {min_score} (阈值已降低以提高通过率)")
         
         return result
     
