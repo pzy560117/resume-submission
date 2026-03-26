@@ -118,7 +118,7 @@ class LoginManager:
         """
         try:
             # 访问主页检查登录状态
-            await page.goto(base_url, wait_until="networkidle")
+            await page.goto(base_url, wait_until="load", timeout=30000)
             await asyncio.sleep(2)
             
             current_url = page.url
@@ -199,9 +199,39 @@ class LoginManager:
         try:
             self.logger.info(f"开始引导 {platform} 微信登录")
 
-            # 打开登录页面
-            await page.goto(login_url, wait_until="networkidle")
-            await asyncio.sleep(2)
+            # 使用降级策略导航到登录页面，避免 networkidle 导致 about:blank
+            max_retries = 3
+            for attempt in range(max_retries):
+                try:
+                    await page.goto(login_url, wait_until="load", timeout=30000)
+                    await asyncio.sleep(3)
+                    
+                    # 检查页面是否为 about:blank 或空白页
+                    current_url = page.url
+                    if current_url == "about:blank" or not current_url.startswith("http"):
+                        self.logger.warning(f"第{attempt + 1}次导航后页面为 about:blank，重试中...")
+                        await asyncio.sleep(2)
+                        continue
+                    
+                    self.logger.info(f"成功导航到登录页面: {current_url}")
+                    break
+                except Exception as nav_error:
+                    self.logger.warning(f"第{attempt + 1}次导航失败: {nav_error}")
+                    if attempt < max_retries - 1:
+                        await asyncio.sleep(3)
+                    else:
+                        # 最后一次尝试，使用 domcontentloaded 降级
+                        try:
+                            await page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
+                            await asyncio.sleep(3)
+                        except Exception:
+                            self.logger.error(f"所有导航尝试均失败")
+                            return False
+
+            # 再次确认页面不是 about:blank
+            if page.url == "about:blank":
+                self.logger.error("导航后页面仍为 about:blank，登录引导失败")
+                return False
 
             # 尝试点击微信登录按钮
             if platform == "boss":
@@ -255,7 +285,7 @@ class LoginManager:
                 return True
 
             # 微信登录失败，回退到手动登录
-            await page.goto(login_url, wait_until="networkidle")
+            await page.goto(login_url, wait_until="load", timeout=30000)
             await asyncio.sleep(2)
 
             print(f"\n{'='*50}")

@@ -1,0 +1,34 @@
+/* Content Script 注入的最小样式 - 不干扰原页面 */
+
+/* 投递助手状态浮层 */
+.boss-ext-toast {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 99999;
+  padding: 12px 20px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color: #fff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+  transition: opacity 0.3s, transform 0.3s;
+  pointer-events: none;
+}
+
+.boss-ext-toast.success {
+  background: linear-gradient(135deg, #00b894, #00cec9);
+}
+
+.boss-ext-toast.error {
+  background: linear-gradient(135deg, #e17055, #d63031);
+}
+
+.boss-ext-toast.info {
+  background: linear-gradient(135deg, #0984e3, #6c5ce7);
+}
+
+.boss-ext-toast.hidden {
+  opacity: 0;
+  transform: translateY(-10px);
+}

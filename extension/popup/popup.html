@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Boss投递助手</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <!-- 头部 -->
+    <header class="header">
+      <div class="logo">
+        <span class="logo-icon">🚀</span>
+        <h1>Boss投递助手</h1>
+      </div>
+      <span class="version">v1.0</span>
+    </header>
+
+    <!-- 状态提示 -->
+    <div id="statusBar" class="status-bar hidden">
+      <span id="statusText" class="status-text"></span>
+    </div>
+
+    <!-- 统计面板 -->
+    <div class="stats-panel">
+      <div class="stat-item">
+        <span class="stat-value" id="statSuccess">0</span>
+        <span class="stat-label">已投递</span>
+      </div>
+      <div class="stat-item stat-skip">
+        <span class="stat-value" id="statSkipped">0</span>
+        <span class="stat-label">已跳过</span>
+      </div>
+      <div class="stat-item stat-fail">
+        <span class="stat-value" id="statFailed">0</span>
+        <span class="stat-label">失败</span>
+      </div>
+    </div>
+
+    <!-- 配置区域 -->
+    <section class="config-section">
+      <div class="form-group">
+        <label class="form-label">📋 搜索关键词 <small>(逗号分隔)</small></label>
+        <input type="text" id="keywords" class="form-input"
+               placeholder="软件测试, 测试工程师, 功能测试">
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">🏙️ 允许城市 <small>(逗号分隔，留空不限)</small></label>
+        <input type="text" id="locations" class="form-input"
+               placeholder="北京, 上海, 广州, 深圳, 杭州, 成都">
+      </div>
+
+      <div class="form-row">
+        <div class="form-group half">
+          <label class="form-label">💰 最低薪资(K)</label>
+          <input type="number" id="minSalary" class="form-input" min="0" placeholder="0">
+        </div>
+        <div class="form-group half">
+          <label class="form-label">💰 最高薪资(K)</label>
+          <input type="number" id="maxSalary" class="form-input" min="0" placeholder="999">
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">📝 打招呼语</label>
+        <textarea id="coverLetter" class="form-textarea" rows="4"
+                  placeholder="您好，我对这个职位很感兴趣..."></textarea>
+        <small class="char-count"><span id="charCount">0</span> 字</small>
+      </div>
+
+      <!-- 高级设置折叠 -->
+      <details class="advanced-toggle">
+        <summary class="advanced-summary">⚙️ 高级设置</summary>
+        <div class="advanced-content">
+          <div class="form-group checkbox-group">
+            <label>
+              <input type="checkbox" id="hrFilter"> HR活跃度筛选 (3天内)
+            </label>
+          </div>
+          <div class="form-group checkbox-group">
+            <label>
+              <input type="checkbox" id="excludeOutsource"> 排除外包/派遣公司
+            </label>
+          </div>
+          <div class="form-row">
+            <div class="form-group half">
+              <label class="form-label">延迟最小(秒)</label>
+              <input type="number" id="minDelay" class="form-input" min="1" max="60" value="3">
+            </div>
+            <div class="form-group half">
+              <label class="form-label">延迟最大(秒)</label>
+              <input type="number" id="maxDelay" class="form-input" min="1" max="120" value="8">
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">每日上限</label>
+            <input type="number" id="maxApps" class="form-input" min="1" max="999" value="500">
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 操作按钮 -->
+    <div class="actions">
+      <button id="btnStart" class="btn btn-start">▶ 开始投递</button>
+      <button id="btnPause" class="btn btn-pause hidden">⏸ 暂停</button>
+      <button id="btnResume" class="btn btn-resume hidden">▶ 继续</button>
+      <button id="btnStop" class="btn btn-stop hidden">⏹ 停止</button>
+    </div>
+
+    <!-- 保存配置按钮 -->
+    <button id="btnSave" class="btn btn-save">💾 保存配置</button>
+
+    <!-- 底部信息 -->
+    <footer class="footer">
+      <span>请先在浏览器中打开 Boss 直聘搜索页面并登录</span>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

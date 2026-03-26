@@ -301,7 +301,9 @@ class BossSubmitter:
                     '--no-sandbox',
                     '--disable-blink-features=AutomationControlled',
                     '--disable-web-security',
-                    '--disable-features=VizDisplayCompositor'
+                    '--disable-features=VizDisplayCompositor',
+                    '--proxy-server=direct://',
+                    '--proxy-bypass-list=*'
                 ]
             )
             
